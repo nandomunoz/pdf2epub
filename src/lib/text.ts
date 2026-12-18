@@ -43,9 +43,11 @@ export function arabicLooksReversed(s: string): boolean {
   return bad > good && bad >= 5;
 }
 
+export type Reason = 'no-text' | 'unreadable' | 'ar-reversed' | 'gibberish' | 'forced';
+
 export interface Quality {
   ok: boolean;
-  reason?: string;
+  reason?: Reason;
 }
 
 const BAD_CHARS = /[\u{FFFD}\u{E000}-\u{F8FF}\u{0}-\u{8}\u{E}-\u{1F}]/gu;
@@ -56,14 +58,14 @@ const VOWEL = /[aeiouyáéíóúüàèìòùâêîôûäëïö]/iu;
 export function textQuality(raw: string): Quality {
   const s = normalizeArabic(raw);
   const chars = s.replace(/\s+/gu, '');
-  if (chars.length < 25) return { ok: false, reason: 'no tiene texto (parece escaneada)' };
+  if (chars.length < 25) return { ok: false, reason: 'no-text' };
   const bad = (chars.match(BAD_CHARS) || []).length;
-  if (bad / chars.length > 0.03) return { ok: false, reason: 'el texto sale ilegible' };
-  if (arabicLooksReversed(s)) return { ok: false, reason: 'el árabe sale al revés' };
+  if (bad / chars.length > 0.03) return { ok: false, reason: 'unreadable' };
+  if (arabicLooksReversed(s)) return { ok: false, reason: 'ar-reversed' };
   const latinWords = s.match(LATIN_WORD) || [];
   if (latinWords.length >= 15) {
     const noVowel = latinWords.filter((w) => !VOWEL.test(w)).length;
-    if (noVowel / latinWords.length > 0.3) return { ok: false, reason: 'el texto sale sin sentido' };
+    if (noVowel / latinWords.length > 0.3) return { ok: false, reason: 'gibberish' };
   }
   return { ok: true };
 }
@@ -77,20 +79,21 @@ export function detectLangs(text: string): Lang[] {
   const la = countLatin(text);
   const total = ar + la;
   if (total < 20) return [];
-  const latinLang = (): Lang => {
-    let es = 0;
-    let en = 0;
-    for (const w of text.toLowerCase().split(/[^a-záéíóúñü]+/u)) {
-      if (STOP_ES.has(w)) es++;
-      if (STOP_EN.has(w)) en++;
-    }
-    es += (text.match(/[ñáéíóú¿¡]/giu) || []).length * 0.5;
-    return en > es ? 'eng' : 'spa';
-  };
+  let es = 0;
+  let en = 0;
+  const latinWords = text.toLowerCase().split(/[^a-záéíóúñü]+/u).filter(Boolean);
+  for (const w of latinWords) {
+    if (STOP_ES.has(w)) es++;
+    if (STOP_EN.has(w)) en++;
+  }
+  // Frases de verdad y no ruido del OCR: en un texto real ~40 % de las palabras son de las más comunes
+  const realLatin = la / total > 0.08 && es + en >= 3 && (es + en) / latinWords.length >= 0.2;
+  es += (text.match(/[ñáéíóú¿¡]/giu) || []).length * 0.5;
+  const latinLang = (): Lang => (en > es ? 'eng' : 'spa');
   const out: Lang[] = [];
   if (ar / total >= 0.5) {
     out.push('ara');
-    if (la / total > 0.05) out.push(latinLang());
+    if (la / total > 0.05 && realLatin) out.push(latinLang());
   } else {
     out.push(latinLang());
     if (ar / total > 0.05) out.push('ara');
@@ -123,7 +126,32 @@ const BIDI_MARKS = /[\u{200E}\u{200F}\u{202A}-\u{202E}\u{2066}-\u{2069}]/gu;
 const TRAILING_JUNK = /([.!?…»"”\u{061F}])\s+[^\p{L}\p{N}\s]{1,2}$/u;
 /** Limpia restos del OCR: marcas invisibles de dirección y signos sueltos tras el punto final (manchas). */
 export function cleanOcr(s: string): string {
-  return s.replace(BIDI_MARKS, '').replace(TRAILING_JUNK, '$1').replace(/\s+/gu, ' ').trim();
+  return arabicPunct(s.replace(BIDI_MARKS, '').replace(TRAILING_JUNK, '$1').replace(/\s+/gu, ' ').trim());
+}
+
+const AR_PUNCT: Record<string, string> = { ',': '\u{060C}', ';': '\u{061B}', '?': '\u{061F}' };
+/** Tesseract devuelve la coma, el punto y coma y la interrogación latinos: tras una letra árabe se cambian por los árabes. */
+export function arabicPunct(s: string): string {
+  let open = 0;
+  // Tesseract también lee la coma árabe como "»": se cambia si no hay un "«" abierto
+  const quotes = s.replace(/[«»]/gu, (c, i: number) => {
+    if (c === '«') {
+      open++;
+      return c;
+    }
+    if (open > 0) {
+      open--;
+      return c;
+    }
+    return /[\u{0621}-\u{064A}\u{064B}-\u{0652}]/u.test(s[i - 1] ?? '') ? '\u{060C}' : c;
+  });
+  return quotes.replace(/(?<=[\u{0621}-\u{064A}\u{064B}-\u{0652}])[,;?]/gu, (c) => AR_PUNCT[c]);
+}
+
+/** Una "palabra" del OCR que es solo una mota: sin letras, muy corta, y leída con poca confianza o mucho más pequeña que la línea. */
+export function isSpeck(word: string, confidence: number, size = 1): boolean {
+  const w = word.replace(BIDI_MARKS, '').trim();
+  return !w || (!/\p{L}/u.test(w) && [...w].length <= 2 && (confidence < 65 || size < 0.35));
 }
 
 const DIGITS = /[0-9\u{0660}-\u{0669}\u{06F0}-\u{06F9}]+/gu;

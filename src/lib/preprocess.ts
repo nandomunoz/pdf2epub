@@ -22,6 +22,7 @@ function getWorker(): Worker {
 /** Prepara la imagen de una página para el OCR. Si OpenCV falla, devuelve la original. */
 export async function preprocess(img: ImageData, mode: OcrSettings['preprocess']): Promise<ImageData> {
   if (mode === 'none') return img;
+  if (mode === 'auto') mode = 'full';
   const copy = new ImageData(new Uint8ClampedArray(img.data), img.width, img.height);
   const id = ++seq;
   try {

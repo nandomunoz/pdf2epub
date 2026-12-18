@@ -19,6 +19,13 @@ export interface EpubInput {
 }
 
 const BCP47: Record<Lang, string> = { spa: 'es', eng: 'en', ara: 'ar' };
+
+/** Textos que el EPUB añade, en el idioma principal del libro. */
+export const EPUB_LABELS: Record<Lang, { contents: string; cover: string; start: string; untitled: string; chapter: (n: number) => string; image: (n: number) => string; pages: (a: number, b: number) => string }> = {
+  spa: { contents: 'Índice', cover: 'Portada', start: 'Inicio', untitled: 'Sin título', chapter: (n) => 'Capítulo ' + n, image: (n) => 'Imagen de la página ' + n, pages: (a, b) => 'Páginas ' + a + '–' + b },
+  eng: { contents: 'Contents', cover: 'Cover', start: 'Start', untitled: 'Untitled', chapter: (n) => 'Chapter ' + n, image: (n) => 'Image from page ' + n, pages: (a, b) => 'Pages ' + a + '–' + b },
+  ara: { contents: 'المحتويات', cover: 'الغلاف', start: 'البداية', untitled: 'بلا عنوان', chapter: (n) => 'الفصل ' + n, image: (n) => 'صورة من الصفحة ' + n, pages: (a, b) => 'الصفحات ' + a + '–' + b },
+};
 const INVALID_XML = /[\u{0}-\u{8}\u{B}\u{C}\u{E}-\u{1F}\u{FFFE}\u{FFFF}]/gu;
 
 export const esc = (s: string) =>
@@ -48,7 +55,7 @@ function xhtml(title: string, lang: string, dir: Dir, body: string, css = '../st
     '<body>\n' + body + '\n</body>\n</html>\n';
 }
 
-function blockHtml(b: Block, bookDir: Dir, imgPath: (id: string) => string | undefined, h1: boolean): string {
+function blockHtml(b: Block, bookDir: Dir, imgPath: (id: string) => string | undefined, h1: boolean, alt: (n: number) => string): string {
   const dirAttr = (d: Dir) => (d !== bookDir ? ' dir="' + d + '"' : '');
   switch (b.kind) {
     case 'pagebreak':
@@ -61,7 +68,7 @@ function blockHtml(b: Block, bookDir: Dir, imgPath: (id: string) => string | und
       return '<p' + dirAttr(b.dir) + '>' + esc(b.text) + '</p>';
     case 'img': {
       const src = imgPath(b.imgId);
-      return src ? '<figure class="img"><img src="' + src + '" alt="Imagen de la página ' + b.page + '"/></figure>' : '';
+      return src ? '<figure class="img"><img src="' + src + '" alt="' + esc(alt(b.page)) + '"/></figure>' : '';
     }
   }
 }
@@ -71,7 +78,8 @@ export async function buildEpub(input: EpubInput): Promise<Uint8Array> {
   const langs = input.langs.length ? input.langs : (['spa'] as Lang[]);
   const lang = BCP47[langs[0]];
   const dir: Dir = langs[0] === 'ara' ? 'rtl' : 'ltr';
-  const title = input.title.trim() || 'Sin título';
+  const L = EPUB_LABELS[langs[0]];
+  const title = input.title.trim() || L.untitled;
   const modified = (input.modified ?? new Date()).toISOString().replace(/\.\d{3}Z$/u, 'Z');
   const zip = new JSZip();
   zip.file('mimetype', 'application/epub+zip', { compression: 'STORE' });
@@ -106,7 +114,7 @@ export async function buildEpub(input: EpubInput): Promise<Uint8Array> {
     oe.file(name, input.cover.data);
     manifest.push('<item id="cover-image" href="' + name + '" media-type="' + input.cover.mime + '" properties="cover-image"/>');
     oe.file('cover.xhtml', xhtml(title, lang, dir,
-      '<section epub:type="cover" class="cover"><img src="' + name + '" alt="Portada"/></section>', 'style.css'));
+      '<section epub:type="cover" class="cover"><img src="' + name + '" alt="' + esc(L.cover) + '"/></section>', 'style.css'));
     manifest.push('<item id="cover" href="cover.xhtml" media-type="application/xhtml+xml"/>');
     spine.push('<itemref idref="cover"/>');
   }
@@ -123,7 +131,7 @@ export async function buildEpub(input: EpubInput): Promise<Uint8Array> {
       if (b.kind === 'pagebreak') pageList.push('<li><a href="' + name + '#page-' + b.page + '">' + b.page + '</a></li>');
       const isH1 = headIsTitle && !usedH1 && b === firstHead;
       if (isH1) usedH1 = true;
-      return blockHtml(b, dir, (id) => (imgFile.has(id) ? '../' + imgFile.get(id) : undefined), isH1);
+      return blockHtml(b, dir, (id) => (imgFile.has(id) ? '../' + imgFile.get(id) : undefined), isH1, L.image);
     });
     oe.file(name, xhtml(ch.title, lang, dir, '<section epub:type="chapter" role="doc-chapter">\n' + parts.filter(Boolean).join('\n') + '\n</section>'));
     manifest.push('<item id="ch' + (i + 1) + '" href="' + name + '" media-type="application/xhtml+xml"/>');
@@ -146,7 +154,7 @@ export async function buildEpub(input: EpubInput): Promise<Uint8Array> {
     }
     if (openLi) toc += '</li>';
     depth = d;
-    toc += '<li><a href="' + files[i] + '">' + esc(ch.title || 'Capítulo ' + (i + 1)) + '</a>';
+    toc += '<li><a href="' + files[i] + '">' + esc(ch.title || L.chapter(i + 1)) + '</a>';
     openLi = true;
   });
   while (depth > 0) {
@@ -155,15 +163,15 @@ export async function buildEpub(input: EpubInput): Promise<Uint8Array> {
   }
   toc += '</li></ol>';
   const landmarks = '<nav epub:type="landmarks" hidden=""><ol>' +
-    (input.cover ? '<li><a epub:type="cover" href="cover.xhtml">Portada</a></li>' : '') +
-    '<li><a epub:type="bodymatter" href="' + files[0] + '">Inicio</a></li></ol></nav>';
+    (input.cover ? '<li><a epub:type="cover" href="cover.xhtml">' + esc(L.cover) + '</a></li>' : '') +
+    '<li><a epub:type="bodymatter" href="' + files[0] + '">' + esc(L.start) + '</a></li></ol></nav>';
   oe.file('nav.xhtml', xhtml(title, lang, dir,
-    '<nav epub:type="toc" id="toc" role="doc-toc"><h1>Índice</h1>' + toc + '</nav>\n' +
+    '<nav epub:type="toc" id="toc" role="doc-toc"><h1>' + esc(L.contents) + '</h1>' + toc + '</nav>\n' +
     (pageList.length ? '<nav epub:type="page-list" id="page-list" hidden=""><ol>' + pageList.join('') + '</ol></nav>\n' : '') +
     landmarks, 'style.css'));
 
   const ncxPoints = input.chapters.map((ch, i) =>
-    '<navPoint id="np' + (i + 1) + '" playOrder="' + (i + 1) + '"><navLabel><text>' + esc(ch.title || 'Capítulo ' + (i + 1)) +
+    '<navPoint id="np' + (i + 1) + '" playOrder="' + (i + 1) + '"><navLabel><text>' + esc(ch.title || L.chapter(i + 1)) +
     '</text></navLabel><content src="' + files[i] + '"/></navPoint>').join('\n');
   const uid = 'urn:uuid:' + uuidFrom(input.id);
   oe.file('toc.ncx', '<?xml version="1.0" encoding="utf-8"?>\n<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">\n' +

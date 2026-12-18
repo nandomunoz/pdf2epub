@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { cleanOcr, arabicLooksReversed, detectLangs, isPageNumber, joinLines, looksLikeFormula, marginKey, normalizeArabic, textQuality } from '../src/lib/text';
+import { cleanOcr, arabicLooksReversed, detectLangs, isPageNumber, joinLines, looksLikeFormula, marginKey, normalizeArabic, textQuality, arabicPunct, isSpeck } from '../src/lib/text';
 
 const AR = 'الحمد لله الذي علم بالقلم علم الإنسان ما لم يعلم والصلاة على النبي الكريم وعلى آله وصحبه أجمعين أما بعد فهذه رسالة مختصرة في المعرفة والحكمة والثقافة العربية';
 
@@ -83,5 +83,30 @@ describe('looksLikeFormula', () => {
   it('detecta fórmulas y no prosa', () => {
     expect(looksLikeFormula('x² + y² = r² ± √(a·b)')).toBe(true);
     expect(looksLikeFormula('El precio subió un 20 % en el año 2020.')).toBe(false);
+  });
+});
+
+describe('OCR en árabe', () => {
+  it('no añade un idioma latino por el ruido del OCR', () => {
+    const ar = 'عند حسن ظن إخواننا بنا ليس الأمر كذلك الحقيقة التي أشعر بها من قرارة نفسي أنني حينما أسمع مثل هذا الكلام';
+    expect(detectLangs(ar + ' Hb Tz xQ rrk lmP Zw')).toEqual(['ara']);
+    expect(detectLangs(ar + ' AA A A y a SUI ie TL ELN bn dia ANDE pue all IS calle A LN Calle Cite e NV')).toEqual(['ara']);
+    expect(detectLangs(ar + ' el libro de la historia y los textos')).toEqual(['ara', 'spa']);
+  });
+  it('pone la coma, el punto y coma y la interrogación árabes tras una letra árabe', () => {
+    expect(arabicPunct('عديدة, وكانت')).toBe('عديدة، وكانت');
+    expect(arabicPunct('ماذا?')).toBe('ماذا؟');
+    expect(arabicPunct('one, two? 1,5')).toBe('one, two? 1,5');
+    expect(arabicPunct('الأدباء» ألا')).toBe('الأدباء، ألا');
+    expect(arabicPunct('قال: «إن الله» ثم')).toBe('قال: «إن الله» ثم');
+  });
+  it('reconoce las motas y respeta números y palabras', () => {
+    expect(isSpeck('٠', 27)).toBe(true);
+    expect(isSpeck(':', 60)).toBe(true);
+    expect(isSpeck('ٍّ', 0)).toBe(true);
+    expect(isSpeck('12', 90)).toBe(false);
+    expect(isSpeck('في', 20)).toBe(false);
+    expect(isSpeck('١', 79, 0.13)).toBe(true);
+    expect(isSpeck('١', 79, 1)).toBe(false);
   });
 });

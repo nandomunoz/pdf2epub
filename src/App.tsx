@@ -1,29 +1,361 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { ConvertSettings, Lang, OcrSettings, PageResult } from './lib/types';
 import {
   analyze, convert, makeEpub, pageText, previewImage, reprocess, saveEdited, terminatePool,
-  type Analysis, type CoverChoice, type Progress,
+  type Analysis, type CoverChoice, type Progress, type Status,
 } from './lib/convert';
 import * as db from './lib/db';
+import { hrefFor, lang, LANGS, t, type Key, type UiLang } from './i18n';
+import { FAQ, type Faq, type Topic } from './faq';
 
 type Step = 'pick' | 'analyzing' | 'ready' | 'converting' | 'review';
 
-const LANGS: { code: Lang; name: string }[] = [
-  { code: 'spa', name: 'Español' },
-  { code: 'eng', name: 'Inglés' },
-  { code: 'ara', name: 'Árabe' },
+const BOOK_LANGS: { code: Lang; key: Key }[] = [
+  { code: 'spa', key: 'lang.spa' },
+  { code: 'eng', key: 'lang.eng' },
+  { code: 'ara', key: 'lang.ara' },
 ];
-const langName = (l: Lang) => LANGS.find((x) => x.code === l)?.name ?? l;
+const langName = (l: Lang) => t(BOOK_LANGS.find((x) => x.code === l)?.key ?? 'lang.spa');
 const DOUBTFUL = 80;
+const REPO = 'https://github.com/nandomunoz/pdf2epub';
 
 function fmtTime(s: number): string {
   if (!isFinite(s) || s <= 0) return '';
   const m = Math.round(s / 60);
-  if (m < 1) return 'menos de un minuto';
-  if (m < 60) return m === 1 ? '1 minuto' : m + ' minutos';
-  const h = Math.floor(m / 60);
-  return h + ' h ' + (m % 60) + ' min';
+  if (m < 1) return t('time.less');
+  if (m === 1) return t('time.one');
+  if (m < 60) return t('time.mins', { n: m });
+  return t('time.hours', { h: Math.floor(m / 60), m: m % 60 });
 }
+
+const reasonText = (r?: string) => {
+  if (!r) return '';
+  const k = ('reason.' + r) as Key;
+  const s = t(k);
+  return s === k ? r : s;
+};
+
+/** Icono de trazo, como los de On-Device AI */
+function Icon({ d, className }: { d: string; className?: string }) {
+  return (
+    <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
+      <path d={d} />
+    </svg>
+  );
+}
+
+const ICONS = {
+  lock: 'M5 11h14v10H5z M8 11V7a4 4 0 0 1 8 0v4',
+  scan: 'M3 7V5a2 2 0 0 1 2-2h2 M17 3h2a2 2 0 0 1 2 2v2 M21 17v2a2 2 0 0 1-2 2h-2 M7 21H5a2 2 0 0 1-2-2v-2 M7 12h10',
+  globe: 'M12 3a9 9 0 1 0 0.01 0z M3 12h18 M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9s1.3-6.4 3.8-9',
+  resume: 'M3 12a9 9 0 1 0 3-6.7 M3 4v5h5 M12 7v5l3 2',
+  keep: 'M4 4h16v16H4z M4 10h16 M10 10v10',
+  check: 'M12 3a9 9 0 1 0 0.01 0z M8 12l3 3 5-6',
+  arrow: 'M5 12h14 M13 6l6 6-6 6',
+  search: 'M11 4a7 7 0 1 0 0.01 0z M20 20l-4-4',
+  upload: 'M12 16V4 M7 9l5-5 5 5 M5 20h14',
+};
+
+// ---------------------------------------------------------------- cabecera
+
+const MODES = ['light', 'dark', 'high-contrast'] as const;
+type Mode = (typeof MODES)[number];
+const MODE_KEY: Record<Mode, Key> = { light: 'theme.light', dark: 'theme.dark', 'high-contrast': 'theme.hc' };
+const MODE_ICON: Record<Mode, ReactNode> = {
+  light: <><circle cx="12" cy="12" r="4" /><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41" /></>,
+  dark: <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" />,
+  'high-contrast': <><circle cx="12" cy="12" r="9" /><path fill="currentColor" d="M12 3a9 9 0 0 1 0 18Z" /></>,
+};
+
+const storedMode = (): Mode | null => {
+  try {
+    const s = localStorage.getItem('luz-theme');
+    return (MODES as readonly string[]).includes(s ?? '') ? (s as Mode) : null;
+  } catch {
+    return null;
+  }
+};
+const systemMode = (): Mode =>
+  matchMedia('(prefers-contrast: more)').matches ? 'high-contrast' : matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+
+/** Un solo botón: clara → oscura → contraste alto. Guarda la elección como LUZ (clave luz-theme). */
+function ThemeButton() {
+  const [mode, setMode] = useState<Mode>(() => storedMode() ?? systemMode());
+  const [auto, setAuto] = useState(() => !storedMode());
+  const [said, setSaid] = useState('');
+  useEffect(() => {
+    document.documentElement.dataset.mode = mode;
+  }, [mode]);
+  useEffect(() => {
+    if (!auto) return;
+    const qs = [matchMedia('(prefers-color-scheme: dark)'), matchMedia('(prefers-contrast: more)')];
+    const on = () => setMode(systemMode());
+    qs.forEach((q) => q.addEventListener('change', on));
+    return () => qs.forEach((q) => q.removeEventListener('change', on));
+  }, [auto]);
+  const name = t('theme.label') + ': ' + t(MODE_KEY[mode]) + (auto ? ' (' + t('theme.auto') + ')' : '');
+  return (
+    <>
+      <button
+        className="topbar__icon-btn"
+        type="button"
+        aria-label={name}
+        title={name}
+        onClick={() => {
+          const next = MODES[(MODES.indexOf(mode) + 1) % MODES.length];
+          try {
+            localStorage.setItem('luz-theme', next);
+          } catch {
+            /* sin almacenamiento */
+          }
+          setAuto(false);
+          setMode(next);
+          setSaid(t('theme.label') + ': ' + t(MODE_KEY[next]));
+          setTimeout(() => setSaid(''), 3000);
+        }}
+      >
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
+          {MODE_ICON[mode]}
+        </svg>
+      </button>
+      <span className="u-sr-only" role="status">{said}</span>
+    </>
+  );
+}
+
+function LangSwitch() {
+  return (
+    <div className="lang-switch">
+      <button className="topbar__icon-btn lang-switch__button" type="button" popoverTarget="lang-menu">
+        <Icon d={ICONS.globe} />
+        <span className="u-sr-only">{t('lang.label')}: {LANGS[lang].name}</span>
+        <span className="lang-switch__code" aria-hidden="true">{lang.toUpperCase()}</span>
+      </button>
+      <nav className="lang-switch__menu" id="lang-menu" popover="auto" aria-labelledby="lang-menu-title">
+        <p className="lang-switch__title" id="lang-menu-title">{t('lang.label')}</p>
+        <ul>
+          {(Object.keys(LANGS) as UiLang[]).map((code) => (
+            <li key={code}>
+              <a href={hrefFor(code)} hrefLang={code} lang={code} aria-current={code === lang ? 'true' : undefined}>
+                {LANGS[code].name}
+              </a>
+            </li>
+          ))}
+        </ul>
+      </nav>
+    </div>
+  );
+}
+
+function Logo() {
+  return (
+    <a className="logo" href="./" dir="ltr">
+      PDF <span aria-hidden="true">→</span> <span className="logo__mark">EPUB</span>
+    </a>
+  );
+}
+
+function Header() {
+  return (
+    <header className="topbar">
+      <div className="topbar__inner">
+        <Logo />
+        <nav className="topbar__nav" aria-label={t('nav.main')}>
+          <a href="#convertir">{t('nav.convert')}</a>
+          <a href="#como-funciona">{t('nav.how')}</a>
+          <a href="#ayuda">{t('nav.faq')}</a>
+        </nav>
+        <div className="topbar__tools">
+          <LangSwitch />
+          <ThemeButton />
+        </div>
+      </div>
+    </header>
+  );
+}
+
+// ---------------------------------------------------------------- pie
+
+function Footer() {
+  const made: [string, string, Key][] = [
+    ['https://mozilla.github.io/pdf.js/', 'pdf.js', 'footer.pdfjs'],
+    ['https://tesseract.projectnaptha.com/', 'Tesseract.js', 'footer.tesseract'],
+    ['https://docs.opencv.org/4.x/d5/d10/tutorial_js_root.html', 'OpenCV.js', 'footer.opencv'],
+    ['https://stuk.github.io/jszip/', 'JSZip', 'footer.jszip'],
+    ['https://luzds.com/', 'LUZ', 'footer.luz'],
+    ['https://react.dev/', 'React', 'footer.react'],
+  ];
+  return (
+    <footer className="footer">
+      <div className="footer__inner">
+        <div className="footer__brand">
+          <Logo />
+          <p>{t('footer.tagline')}</p>
+        </div>
+        <nav className="footer__col" aria-labelledby="f-app">
+          <h2 id="f-app">{t('footer.app')}</h2>
+          <ul>
+            <li><a href="#convertir">{t('nav.convert')}</a></li>
+            <li><a href="#como-funciona">{t('nav.how')}</a></li>
+            <li><a href="#ayuda">{t('faq.title')}</a></li>
+            <li><a href={REPO}>{t('footer.code')}</a></li>
+          </ul>
+        </nav>
+        <nav className="footer__col" aria-labelledby="f-made">
+          <h2 id="f-made">{t('footer.made')}</h2>
+          <ul>
+            {made.map(([href, name, k]) => (
+              <li key={name}>
+                <a href={href} dir="ltr">{name}</a> <span className="footer__note">· {t(k)}</span>
+              </li>
+            ))}
+          </ul>
+        </nav>
+      </div>
+      <p className="footer__bottom">
+        © {new Date().getFullYear()} <bdi><a title={t('footer.author')} href="https://nandomunoz.com/">Nando Muñoz</a></bdi> · <bdi><a href="https://luzds.com/">{t('footer.designed')}</a></bdi> · <bdi><a title={t('footer.license')} href={REPO + '/blob/main/LICENSE'}>MIT</a></bdi>
+      </p>
+    </footer>
+  );
+}
+
+// ---------------------------------------------------------------- cómo funciona
+
+function How() {
+  const items: [string, Key, Key][] = [
+    [ICONS.lock, 'how.private.t', 'how.private.d'],
+    [ICONS.scan, 'how.scans.t', 'how.scans.d'],
+    [ICONS.globe, 'how.arabic.t', 'how.arabic.d'],
+    [ICONS.resume, 'how.resume.t', 'how.resume.d'],
+    [ICONS.keep, 'how.keep.t', 'how.keep.d'],
+    [ICONS.check, 'how.valid.t', 'how.valid.d'],
+  ];
+  return (
+    <section className="band" id="como-funciona" aria-labelledby="how-title">
+      <div className="container">
+        <h2 className="section-title" id="how-title">{t('how.title')}</h2>
+        <p className="section-lead">{t('how.lead')}</p>
+        <ul className="feature-grid">
+          {items.map(([d, tk, dk]) => (
+            <li className="feature" key={tk}>
+              <span className="feature__icon"><Icon d={d} /></span>
+              <h3>{t(tk)}</h3>
+              <p>{t(dk)}</p>
+            </li>
+          ))}
+        </ul>
+      </div>
+    </section>
+  );
+}
+
+// ---------------------------------------------------------------- FAQ
+
+/** Para buscar: sin tildes ni signos del árabe, y con las alif unificadas. */
+const fold = (s: string) =>
+  s.normalize('NFD').replace(/\p{M}/gu, '').replace(/[أإآ]/gu, 'ا').replace(/ى/gu, 'ي').replace(/ة/gu, 'ه').toLowerCase();
+
+const TOPICS: Topic[] = ['start', 'privacy', 'scans', 'problems'];
+
+function FaqSection() {
+  const [query, setQuery] = useState('');
+  const [topic, setTopic] = useState<Topic | 'all'>('all');
+  const [open, setOpen] = useState<Faq | null>(null);
+  const list = useMemo(() => {
+    const words = fold(query).split(/\s+/u).filter(Boolean);
+    return FAQ.filter((f) => topic === 'all' || f.topic === topic).filter((f) => {
+      if (!words.length) return true;
+      const e = f.text[lang];
+      const hay = fold([e.q, e.a, ...(e.more ?? []), ...(e.steps ?? [])].join(' '));
+      return words.every((w) => hay.includes(w));
+    }).sort((a, b) => (query || topic !== 'all' ? 0 : Number(!!b.common) - Number(!!a.common)));
+  }, [query, topic]);
+  return (
+    <section className="faq" id="ayuda" aria-labelledby="faq-title">
+      <div className="container">
+        <h2 className="section-title" id="faq-title">{t('faq.title')}</h2>
+        <p className="section-lead">{t('faq.lead')}</p>
+        <search className="faq__search">
+          <label className="u-sr-only" htmlFor="faq-q">{t('faq.search')}</label>
+          <Icon d={ICONS.search} className="faq__search-icon" />
+          <input className="luz-input" id="faq-q" type="search" placeholder={t('faq.placeholder')} value={query} onChange={(e) => setQuery(e.target.value)} />
+        </search>
+        <fieldset className="luz-choice faq__topics">
+          <legend className="u-sr-only">{t('faq.topics')}</legend>
+          {(['all', ...TOPICS] as const).map((tp) => (
+            <label key={tp}>
+              <input type="radio" name="faq-topic" checked={topic === tp} onChange={() => setTopic(tp)} />
+              <span>{tp === 'all' ? t('faq.all') : t(('faq.topic.' + tp) as Key)}</span>
+            </label>
+          ))}
+        </fieldset>
+        <p className="u-sr-only" aria-live="polite">{list.length ? '' : t('faq.none')}</p>
+        {list.length ? (
+          <ul className="faq__grid">
+            {list.map((f) => (
+              <li key={f.id}>
+                <article className="faq-card">
+                  <span className="luz-tag luz-tag--blue">{t(('faq.topic.' + f.topic) as Key)}</span>
+                  <h3>{f.text[lang].q}</h3>
+                  <p>{f.text[lang].a}</p>
+                  <button className="faq-card__more" type="button" onClick={() => setOpen(f)}>
+                    {t('faq.read')} <Icon d={ICONS.arrow} className="flip-rtl" />
+                    <span className="u-sr-only">: {f.text[lang].q}</span>
+                  </button>
+                </article>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="faq__none">{t('faq.none')}</p>
+        )}
+      </div>
+      {open && <FaqDialog f={open} onClose={() => setOpen(null)} onOpen={setOpen} />}
+    </section>
+  );
+}
+
+function FaqDialog({ f, onClose, onOpen }: { f: Faq; onClose: () => void; onOpen: (f: Faq) => void }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    if (!ref.current?.open) ref.current?.showModal();
+  }, []);
+  const e = f.text[lang];
+  const related = (f.related ?? []).map((id) => FAQ.find((x) => x.id === id)).filter(Boolean) as Faq[];
+  return (
+    <dialog className="luz-modal faq-dialog" ref={ref} onClose={onClose} aria-labelledby="faq-dlg-title">
+      <div className="luz-modal__header">
+        <button className="luz-modal__close" type="button" aria-label={t('dlg.close')} onClick={() => ref.current?.close()}>×</button>
+        <h2 className="luz-modal__title" id="faq-dlg-title">{e.q}</h2>
+      </div>
+      <div className="luz-modal__body o-stack">
+        <p className="faq-dialog__lead">{e.a}</p>
+        {e.more?.map((p, i) => <p key={i}>{p}</p>)}
+        {e.steps && (
+          <ol className="faq-dialog__steps">
+            {e.steps.map((s, i) => <li key={i}>{s}</li>)}
+          </ol>
+        )}
+        {related.length > 0 && (
+          <>
+            <h3 className="faq-dialog__related">{t('faq.related')}</h3>
+            <ul className="faq-dialog__links">
+              {related.map((r) => (
+                <li key={r.id}>
+                  <button className="faq-card__more" type="button" onClick={() => onOpen(r)}>
+                    {r.text[lang].q} <Icon d={ICONS.arrow} className="flip-rtl" />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
+      </div>
+    </dialog>
+  );
+}
+
+// ---------------------------------------------------------------- app
 
 export default function App() {
   const [step, setStep] = useState<Step>('pick');
@@ -37,22 +369,23 @@ export default function App() {
   const [pages, setPages] = useState<PageResult[]>([]);
   const [busy, setBusy] = useState('');
   const abort = useRef<AbortController | null>(null);
+  const STATUS: Record<Status, Key> = { open: 'status.open', sample: 'status.sample', ocrLang: 'status.ocrLang' };
 
   async function openFile(file: File) {
     setError('');
     if (!/pdf$/iu.test(file.type) && !/\.pdf$/iu.test(file.name)) {
-      setError('Ese archivo no es un PDF. Elige un archivo que termine en .pdf.');
+      setError(t('err.notPdf'));
       return;
     }
     setStep('analyzing');
     try {
-      const res = await analyze(file, setStatus);
+      const res = await analyze(file, (s) => setStatus(t(STATUS[s])));
       setA(res);
       setSettings(res.book.settings);
       setStep('ready');
     } catch (e) {
       console.error(e);
-      setError('No se ha podido abrir el PDF. Puede que esté dañado o protegido con contraseña.');
+      setError(t('err.open'));
       setStep('pick');
     }
   }
@@ -60,7 +393,7 @@ export default function App() {
   async function start() {
     if (!a || !settings) return;
     if (!settings.langs.length) {
-      setError('Elige al menos un idioma.');
+      setError(t('err.noLang'));
       return;
     }
     setError('');
@@ -82,32 +415,27 @@ export default function App() {
         const did = p.done - first;
         const secs = (performance.now() - t0) / 1000;
         setEta(did > 2 ? fmtTime((secs / did) * (p.total - p.done)) : '');
-      }, abort.current.signal, (s, pr) => setStatus(s.includes('load') ? 'Descargando el reconocimiento de texto (' + Math.round(pr * 100) + ' %)…' : 'Preparando el reconocimiento de texto…'));
+      }, abort.current.signal, (s, pr) => setStatus(s.includes('load') ? t('conv.ocrDownload', { p: Math.round(pr * 100) }) : t('conv.ocrLoad')));
       if (abort.current.signal.aborted) {
         setStep('ready');
         setA({ ...a, done: (await db.donePages(a.book.id)).size });
       } else {
         await terminatePool();
-        await loadReview();
+        setPages(await db.getPages(a.book.id));
+        setStep('review');
       }
     } catch (e) {
       console.error(e);
-      setError('La conversión se ha parado por un error. Lo hecho está guardado: pulsa Convertir para seguir. Detalle: ' + String((e as Error)?.message || e));
+      setError(t('err.stopped', { d: String((e as Error)?.message || e) }));
       setStep('ready');
     } finally {
       lock?.release?.().catch?.(() => undefined);
     }
   }
 
-  async function loadReview() {
-    if (!a) return;
-    setPages(await db.getPages(a.book.id));
-    setStep('review');
-  }
-
   async function download() {
     if (!a) return;
-    setBusy('Montando el EPUB…');
+    setBusy(t('review.building'));
     try {
       const blob = await makeEpub(a, cover);
       const url = URL.createObjectURL(blob);
@@ -122,7 +450,7 @@ export default function App() {
     } catch (e) {
       console.error(e);
       setBusy('');
-      setError('No se ha podido crear el EPUB. Detalle: ' + String((e as Error)?.message || e));
+      setError(t('err.epub', { d: String((e as Error)?.message || e) }));
     }
   }
 
@@ -144,39 +472,44 @@ export default function App() {
 
   return (
     <>
-      <header className="app-header">
-        <div className="o-container o-row">
-          <img src={import.meta.env.BASE_URL + 'icon.svg'} alt="" width="32" height="32" />
-          <p className="app-header__name">PDF a EPUB</p>
-        </div>
-      </header>
-      <main id="main" className="o-container app-main o-stack" tabIndex={-1}>
-        {error && (
-          <div className="luz-alert luz-alert--error" role="alert">
-            <div>
-              <div className="luz-alert__title">Algo ha fallado</div>
-              <div className="luz-alert__body">{error}</div>
-            </div>
+      <a className="luz-skip-link" href="#main">{t('skip')}</a>
+      <Header />
+      <main id="main" tabIndex={-1}>
+        <section className="hero" aria-labelledby="hero-title">
+          <div className="container">
+            <h1 id="hero-title">
+              {t('hero.before')}<strong>{t('hero.accent')}</strong>{t('hero.after')}
+            </h1>
+            <p>{t('hero.lead')}</p>
           </div>
-        )}
-        {step === 'pick' && <Pick onFile={openFile} />}
-        {step === 'analyzing' && (
-          <section className="o-stack" aria-live="polite">
-            <h1>Preparando tu PDF</h1>
-            <p>{status}</p>
-            <progress className="luz-progress big-progress" aria-label={status} />
-          </section>
-        )}
-        {step === 'ready' && a && settings && (
-          <Ready a={a} s={settings} setS={setSettings} cover={cover} setCover={setCover} onStart={start} onRestart={restart} onCancel={reset} />
-        )}
-        {step === 'converting' && a && (
-          <Converting p={progress} eta={eta} status={status} onStop={() => abort.current?.abort()} />
-        )}
-        {step === 'review' && a && (
-          <Review a={a} pages={pages} setPages={setPages} busy={busy} onDownload={download} onAnother={reset} />
-        )}
+        </section>
+        <section className="container tool-panel o-stack" id="convertir" aria-label={t('nav.convert')}>
+          {error && (
+            <div className="luz-alert luz-alert--error" role="alert">
+              <div>
+                <div className="luz-alert__title">{t('err.title')}</div>
+                <div className="luz-alert__body">{error}</div>
+              </div>
+            </div>
+          )}
+          {step === 'pick' && <Pick onFile={openFile} />}
+          {step === 'analyzing' && (
+            <div className="o-stack" aria-live="polite">
+              <h2>{t('prep.title')}</h2>
+              <p>{status}</p>
+              <progress className="luz-progress big-progress" aria-label={status} />
+            </div>
+          )}
+          {step === 'ready' && a && settings && (
+            <Ready a={a} s={settings} setS={setSettings} cover={cover} setCover={setCover} onStart={start} onRestart={restart} onCancel={reset} />
+          )}
+          {step === 'converting' && a && <Converting p={progress} eta={eta} status={status} onStop={() => abort.current?.abort()} />}
+          {step === 'review' && a && <Review a={a} pages={pages} setPages={setPages} busy={busy} onDownload={download} onAnother={reset} />}
+        </section>
+        <How />
+        <FaqSection />
       </main>
+      <Footer />
     </>
   );
 }
@@ -185,55 +518,41 @@ function Pick({ onFile }: { onFile: (f: File) => void }) {
   const [over, setOver] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   return (
-    <>
-      <section className="app-hero">
-        <h1>Convierte tus PDF en libros EPUB</h1>
-        <p>Sirve con PDF de texto y con PDF escaneados, en español, inglés o árabe. El EPUB se adapta a la pantalla de tu móvil o de tu lector.</p>
-      </section>
-      <div
-        className="drop"
-        data-over={over}
-        onDragOver={(e) => {
-          e.preventDefault();
-          setOver(true);
-        }}
-        onDragLeave={() => setOver(false)}
-        onDrop={(e) => {
-          e.preventDefault();
-          setOver(false);
-          const f = e.dataTransfer.files[0];
+    <div
+      className="drop"
+      data-over={over}
+      onDragOver={(e) => {
+        e.preventDefault();
+        setOver(true);
+      }}
+      onDragLeave={() => setOver(false)}
+      onDrop={(e) => {
+        e.preventDefault();
+        setOver(false);
+        const f = e.dataTransfer.files[0];
+        if (f) onFile(f);
+      }}
+    >
+      <span className="drop__icon"><Icon d={ICONS.upload} /></span>
+      <p>{t('pick.drop')}</p>
+      <button className="luz-btn luz-btn--primary luz-btn--lg" type="button" onClick={() => input.current?.click()}>
+        {t('pick.button')}
+      </button>
+      <p className="drop__note"><Icon d={ICONS.lock} /> {t('pick.note')}</p>
+      <input
+        ref={input}
+        type="file"
+        accept="application/pdf,.pdf"
+        className="u-sr-only"
+        tabIndex={-1}
+        aria-label={t('pick.button')}
+        onChange={(e) => {
+          const f = e.target.files?.[0];
           if (f) onFile(f);
+          e.target.value = '';
         }}
-      >
-        <p>Arrastra aquí tu PDF o elígelo de tu dispositivo.</p>
-        <button className="luz-btn luz-btn--primary luz-btn--lg" type="button" onClick={() => input.current?.click()}>
-          Elegir un PDF
-        </button>
-        <input
-          ref={input}
-          type="file"
-          accept="application/pdf,.pdf"
-          className="u-sr-only"
-          aria-label="Elegir un PDF"
-          onChange={(e) => {
-            const f = e.target.files?.[0];
-            if (f) onFile(f);
-            e.target.value = '';
-          }}
-        />
-      </div>
-      <ul className="facts">
-        <li>
-          <strong>Privado</strong>Tu PDF no sale de tu dispositivo. No hay cuentas ni servidores.
-        </li>
-        <li>
-          <strong>También escaneados</strong>Si una página es una foto, la app lee el texto de la imagen.
-        </li>
-        <li>
-          <strong>Sigue donde lo dejaste</strong>Si cierras la página a mitad, al abrir el mismo PDF continúa desde ahí.
-        </li>
-      </ul>
-    </>
+      />
+    </div>
   );
 }
 
@@ -263,7 +582,7 @@ function Ready(props: {
   const sampleTotal = a.sample.text + a.sample.ocr;
   return (
     <>
-      <h1>{a.book.fileName}</h1>
+      <h2 className="tool-panel__file" dir="auto">{a.book.fileName}</h2>
       <div className="luz-tool">
         <form
           className="luz-tool__settings o-stack"
@@ -273,42 +592,40 @@ function Ready(props: {
             props.onStart();
           }}
         >
-          <h2 id="settings-title">Datos del libro</h2>
+          <h3 id="settings-title">{t('ready.settings')}</h3>
           <div className="luz-field">
-            <label className="luz-field__label" htmlFor="title">Título</label>
+            <label className="luz-field__label" htmlFor="title">{t('ready.title')}</label>
             <input className="luz-input" id="title" dir="auto" value={s.title} onChange={(e) => set('title', e.target.value)} />
           </div>
           <div className="luz-field">
-            <label className="luz-field__label" htmlFor="author">Autor</label>
+            <label className="luz-field__label" htmlFor="author">{t('ready.author')}</label>
             <input className="luz-input" id="author" dir="auto" value={s.author} onChange={(e) => set('author', e.target.value)} />
           </div>
           <fieldset>
-            <legend>Idiomas del libro</legend>
+            <legend>{t('ready.langs')}</legend>
             <div className="langs">
-              {LANGS.map((l) => (
+              {BOOK_LANGS.map((l) => (
                 <label key={l.code}>
                   <input type="checkbox" checked={s.langs.includes(l.code)} onChange={(e) => toggleLang(l.code, e.target.checked)} />
-                  {l.name}
+                  {t(l.key)}
                 </label>
               ))}
             </div>
-            <p className="luz-field__helper">
-              Detectado: {a.detected.map(langName).join(' y ')}. Marca solo los que salen en el libro: cuantos menos, mejor se lee.
-            </p>
+            <p className="luz-field__helper">{t('ready.detected', { langs: a.detected.map(langName).join(t('and')) })}</p>
           </fieldset>
           <fieldset className="luz-choice">
-            <legend>Portada</legend>
+            <legend>{t('ready.cover')}</legend>
             <label>
               <input type="radio" name="cover" checked={cover.kind === 'first'} onChange={() => setCover({ kind: 'first' })} />
-              <span>Primera página</span>
+              <span>{t('ready.coverFirst')}</span>
             </label>
             <label>
               <input type="radio" name="cover" checked={cover.kind === 'file'} onChange={() => document.getElementById('cover-file')?.click()} />
-              <span>Mi imagen</span>
+              <span>{t('ready.coverMine')}</span>
             </label>
             <label>
               <input type="radio" name="cover" checked={cover.kind === 'none'} onChange={() => setCover({ kind: 'none' })} />
-              <span>Sin portada</span>
+              <span>{t('ready.coverNone')}</span>
             </label>
           </fieldset>
           <input
@@ -317,75 +634,72 @@ function Ready(props: {
             accept="image/jpeg,image/png"
             className="u-sr-only"
             tabIndex={-1}
-            aria-label="Imagen de portada"
+            aria-label={t('ready.coverInput')}
             onChange={(e) => {
               const f = e.target.files?.[0];
               if (f) setCover({ kind: 'file', file: f });
             }}
           />
-          {coverUrl && <img className="cover-thumb" src={coverUrl} alt="Vista previa de la portada" />}
+          {coverUrl && <img className="cover-thumb" src={coverUrl} alt={t('ready.coverPreview')} />}
           <details>
-            <summary>Opciones avanzadas</summary>
+            <summary>{t('ready.advanced')}</summary>
             <div className="o-stack">
               <label>
-                <input type="checkbox" checked={s.forceOcr} onChange={(e) => set('forceOcr', e.target.checked)} /> Leer todas las páginas como imagen (OCR), aunque tengan texto
+                <input type="checkbox" checked={s.forceOcr} onChange={(e) => set('forceOcr', e.target.checked)} /> {t('ready.forceOcr')}
               </label>
               <div className="luz-field">
-                <label className="luz-field__label" htmlFor="psm">Cómo está organizada la página</label>
+                <label className="luz-field__label" htmlFor="psm">{t('ready.psm')}</label>
                 <select className="luz-select" id="psm" value={s.psm} onChange={(e) => set('psm', e.target.value as OcrSettings['psm'])}>
-                  <option value="3">Detectar sola (columnas, títulos…)</option>
-                  <option value="4">Una sola columna de texto</option>
-                  <option value="6">Un único bloque de texto</option>
+                  <option value="3">{t('ready.psm3')}</option>
+                  <option value="4">{t('ready.psm4')}</option>
+                  <option value="6">{t('ready.psm6')}</option>
                 </select>
               </div>
               <div className="luz-field">
-                <label className="luz-field__label" htmlFor="pre">Limpieza de las imágenes escaneadas</label>
+                <label className="luz-field__label" htmlFor="pre">{t('ready.pre')}</label>
                 <select className="luz-select" id="pre" value={s.preprocess} onChange={(e) => set('preprocess', e.target.value as OcrSettings['preprocess'])}>
-                  <option value="full">Completa: enderezar, quitar manchas y bordes</option>
-                  <option value="light">Suave: solo mejorar el contraste</option>
-                  <option value="none">Ninguna</option>
+                  <option value="auto">{t('ready.preAuto')}</option>
+                  <option value="full">{t('ready.preFull')}</option>
+                  <option value="light">{t('ready.preLight')}</option>
+                  <option value="none">{t('ready.preNone')}</option>
                 </select>
               </div>
               <div className="luz-field">
-                <label className="luz-field__label" htmlFor="workers">Páginas a la vez</label>
+                <label className="luz-field__label" htmlFor="workers">{t('ready.workers')}</label>
                 <input className="luz-input" id="workers" type="number" min={1} max={8} value={s.workers} onChange={(e) => set('workers', Math.max(1, Math.min(8, Number(e.target.value) || 1)))} />
-                <p className="luz-field__helper">Más es más rápido, pero gasta más memoria. En un móvil, 1 o 2.</p>
+                <p className="luz-field__helper">{t('ready.workersHelp')}</p>
               </div>
             </div>
           </details>
           <button className="luz-btn luz-btn--primary luz-btn--lg luz-btn--block" type="submit">
-            {a.done > 0 ? 'Seguir convirtiendo' : 'Convertir'}
+            {a.done > 0 ? t('ready.continue') : t('ready.convert')}
           </button>
           <button className="luz-btn luz-btn--ghost" type="button" onClick={props.onCancel}>
-            Elegir otro PDF
+            {t('ready.other')}
           </button>
         </form>
         <section className="luz-tool__result o-stack" aria-labelledby="summary-title">
-          <h2 id="summary-title">Lo que hemos visto</h2>
+          <h3 id="summary-title">{t('ready.summary')}</h3>
           <ul>
-            <li>{a.book.numPages} páginas.</li>
-            <li>
-              De {sampleTotal} páginas de muestra, {a.sample.text} tienen texto y {a.sample.ocr} hay que leerlas como imagen.
-            </li>
-            <li>{a.book.outline.length ? 'Tiene índice: los capítulos saldrán de él.' : 'No tiene índice: buscaremos los títulos de los capítulos.'}</li>
+            <li>{t('ready.pages', { n: a.book.numPages })}</li>
+            <li>{t('ready.sample', { total: sampleTotal, text: a.sample.text, ocr: a.sample.ocr })}</li>
+            <li>{a.book.outline.length ? t('ready.outlineYes') : t('ready.outlineNo')}</li>
           </ul>
           {a.sample.ocr > 0 && (
             <div className="luz-alert luz-alert--info">
               <div>
-                <div className="luz-alert__title">Las páginas escaneadas tardan</div>
-                <div className="luz-alert__body">
-                  Cada página escaneada puede tardar de 5 a 30 segundos según tu equipo. Puedes dejarlo trabajando: lo hecho se guarda solo.
-                </div>
+                <div className="luz-alert__title">{t('ready.slowTitle')}</div>
+                <div className="luz-alert__body">{t('ready.slowBody')}</div>
               </div>
             </div>
           )}
           {a.done > 0 && (
             <div className="luz-alert luz-alert--success">
               <div>
-                <div className="luz-alert__title">Ya tienes {a.done} de {a.book.numPages} páginas</div>
-                <div className="luz-alert__body">Seguirás desde donde lo dejaste.</div>
+                <div className="luz-alert__title">{t('ready.resumeTitle', { done: a.done, total: a.book.numPages })}</div>
+                <div className="luz-alert__body">{t('ready.resumeBody')}</div>
                 <button className="luz-btn luz-btn--ghost luz-btn--sm" type="button" onClick={props.onRestart}>
-                  Empezar de cero
+                  {t('ready.restart')}
                 </button>
               </div>
             </div>
@@ -398,42 +712,42 @@ function Ready(props: {
 
 function Converting({ p, eta, status, onStop }: { p: Progress | null; eta: string; status: string; onStop: () => void }) {
   const label =
-    !p ? 'Empezando…'
-    : p.phase === 'text' ? 'Leyendo el texto del PDF'
-    : p.phase === 'ocr-load' ? status || 'Preparando el reconocimiento de texto…'
-    : 'Leyendo páginas escaneadas: ' + p.ocrDone + ' de ' + p.ocrTotal;
+    !p ? t('conv.starting')
+    : p.phase === 'text' ? t('conv.text')
+    : p.phase === 'ocr-load' ? status || t('conv.ocrLoad')
+    : t('conv.ocr', { done: p.ocrDone, total: p.ocrTotal });
   return (
-    <section className="o-stack" aria-labelledby="conv-title">
-      <h1 id="conv-title">Convirtiendo</h1>
+    <div className="o-stack">
+      <h2>{t('conv.title')}</h2>
       <p aria-live="polite">{label}</p>
-      <progress className="luz-progress big-progress" value={p?.done ?? 0} max={p?.total ?? 1} aria-label="Progreso de la conversión">
+      <progress className="luz-progress big-progress" value={p?.done ?? 0} max={p?.total ?? 1} aria-label={t('conv.progress')}>
         {p ? Math.round((p.done / p.total) * 100) + ' %' : ''}
       </progress>
       <p>
-        {p ? p.done + ' de ' + p.total + ' páginas' : ''}
-        {eta ? ' · quedan unos ' + eta : ''}
+        {p ? t('conv.count', { done: p.done, total: p.total }) : ''}
+        {eta ? t('conv.eta', { t: eta }) : ''}
       </p>
       <div className="luz-alert luz-alert--info">
         <div>
-          <div className="luz-alert__title">Puedes parar cuando quieras</div>
-          <div className="luz-alert__body">Cada página se guarda al terminarla. Si cierras la página, abre el mismo PDF y seguirá desde aquí.</div>
+          <div className="luz-alert__title">{t('conv.pauseTitle')}</div>
+          <div className="luz-alert__body">{t('conv.pauseBody')}</div>
         </div>
       </div>
       <div>
         <button className="luz-btn luz-btn--secondary" type="button" onClick={onStop}>
-          Pausar
+          {t('conv.pause')}
         </button>
       </div>
-    </section>
+    </div>
   );
 }
 
 function confidenceTag(r: PageResult) {
-  if (r.source === 'text') return <span className="luz-tag luz-tag--gray">Texto del PDF</span>;
-  if (r.edited) return <span className="luz-tag luz-tag--blue">Corregida a mano</span>;
-  if (r.confidence >= DOUBTFUL) return <span className="luz-tag luz-tag--green">Bien ({r.confidence} %)</span>;
-  if (r.confidence >= 60) return <span className="luz-tag luz-tag--yellow">Dudosa ({r.confidence} %)</span>;
-  return <span className="luz-tag luz-tag--red">Mal ({r.confidence} %)</span>;
+  if (r.source === 'text') return <span className="luz-tag luz-tag--gray">{t('tag.text')}</span>;
+  if (r.edited) return <span className="luz-tag luz-tag--blue">{t('tag.edited')}</span>;
+  if (r.confidence >= DOUBTFUL) return <span className="luz-tag luz-tag--green">{t('tag.good', { n: r.confidence })}</span>;
+  if (r.confidence >= 60) return <span className="luz-tag luz-tag--yellow">{t('tag.doubt', { n: r.confidence })}</span>;
+  return <span className="luz-tag luz-tag--red">{t('tag.bad', { n: r.confidence })}</span>;
 }
 
 const isDoubtful = (r: PageResult) => r.source === 'ocr' && !r.edited && r.confidence < DOUBTFUL;
@@ -458,40 +772,34 @@ function Review(props: {
   };
   return (
     <>
-      <h1>Tu libro está listo</h1>
+      <h2>{t('review.title')}</h2>
       <div className="stats">
-        <span className="luz-tag luz-tag--gray">{pages.length} páginas</span>
-        <span className="luz-tag luz-tag--gray">{pages.length - ocrCount} con texto del PDF</span>
-        <span className="luz-tag luz-tag--gray">{ocrCount} leídas como imagen</span>
-        <span className={'luz-tag ' + (doubtful.length ? 'luz-tag--yellow' : 'luz-tag--green')}>{doubtful.length} dudosas</span>
+        <span className="luz-tag luz-tag--gray">{t('review.tagPages', { n: pages.length })}</span>
+        <span className="luz-tag luz-tag--gray">{t('review.tagText', { n: pages.length - ocrCount })}</span>
+        <span className="luz-tag luz-tag--gray">{t('review.tagOcr', { n: ocrCount })}</span>
+        <span className={'luz-tag ' + (doubtful.length ? 'luz-tag--yellow' : 'luz-tag--green')}>{t('review.tagDoubt', { n: doubtful.length })}</span>
       </div>
-      <p>
-        {doubtful.length
-          ? 'Algunas páginas escaneadas se han leído con dudas. Puedes revisarlas antes de descargar, o descargar ya y corregir después.'
-          : 'No hay páginas dudosas. Ya puedes descargarlo.'}
-      </p>
+      <p>{doubtful.length ? t('review.doubtYes') : t('review.doubtNo')}</p>
       <div className="o-actions">
         <button className="luz-btn luz-btn--primary luz-btn--lg" type="button" onClick={props.onDownload} disabled={!!props.busy}>
-          {props.busy || 'Descargar EPUB'}
+          {props.busy || t('review.download')}
         </button>
         <button className="luz-btn luz-btn--secondary" type="button" onClick={props.onAnother}>
-          Convertir otro PDF
+          {t('review.another')}
         </button>
       </div>
-      <h2>Páginas</h2>
+      <h3>{t('review.pages')}</h3>
       <label>
-        <input type="checkbox" checked={onlyDoubtful} onChange={(e) => setOnlyDoubtful(e.target.checked)} /> Ver solo las páginas dudosas
+        <input type="checkbox" checked={onlyDoubtful} onChange={(e) => setOnlyDoubtful(e.target.checked)} /> {t('review.onlyDoubt')}
       </label>
       <div className="luz-table-wrap">
         <table className="luz-table luz-table--compact">
           <thead>
             <tr>
-              <th scope="col">Página</th>
-              <th scope="col">Cómo se ha leído</th>
-              <th scope="col">Comienzo del texto</th>
-              <th scope="col">
-                <span className="u-sr-only">Acción</span>
-              </th>
+              <th scope="col">{t('review.colPage')}</th>
+              <th scope="col">{t('review.colHow')}</th>
+              <th scope="col">{t('review.colStart')}</th>
+              <th scope="col"><span className="u-sr-only">{t('review.colAction')}</span></th>
             </tr>
           </thead>
           <tbody>
@@ -499,10 +807,10 @@ function Review(props: {
               <tr key={r.page}>
                 <td>{r.page}</td>
                 <td>{confidenceTag(r)}</td>
-                <td dir="auto">{pageText(r).slice(0, 80) || '(sin texto)'}</td>
+                <td dir="auto">{pageText(r).slice(0, 80) || t('review.noText')}</td>
                 <td>
                   <button className="luz-btn luz-btn--ghost luz-btn--sm" type="button" onClick={() => setOpen(r)}>
-                    Revisar
+                    {t('review.check')}
                   </button>
                 </td>
               </tr>
@@ -510,7 +818,7 @@ function Review(props: {
           </tbody>
         </table>
       </div>
-      {list.length > 400 && <p>Se muestran las 400 primeras. Marca “Ver solo las páginas dudosas” para ir a las que importan.</p>}
+      {list.length > 400 && <p>{t('review.more')}</p>}
       {open && <PageDialog a={a} r={open} onClose={() => setOpen(null)} onChange={update} />}
     </>
   );
@@ -523,7 +831,7 @@ function PageDialog({ a, r, onClose, onChange }: { a: Analysis; r: PageResult; o
   const [opts, setOpts] = useState<OcrSettings>(r.ocr ?? { langs: a.book.settings.langs, psm: a.book.settings.psm, preprocess: a.book.settings.preprocess });
   const [working, setWorking] = useState('');
   useEffect(() => {
-    ref.current?.showModal();
+    if (!ref.current?.open) ref.current?.showModal();
     let url = '';
     previewImage(a, r.page).then((u) => setImg((url = u)));
     return () => {
@@ -535,45 +843,44 @@ function PageDialog({ a, r, onClose, onChange }: { a: Analysis; r: PageResult; o
   return (
     <dialog className="luz-modal page-dialog" ref={ref} onClose={onClose} aria-labelledby="dlg-title">
       <div className="luz-modal__header">
-        <h2 className="luz-modal__title" id="dlg-title">Página {r.page}</h2>
-        <button className="luz-modal__close" type="button" aria-label="Cerrar" onClick={() => ref.current?.close()}>
-          ×
-        </button>
+        <button className="luz-modal__close" type="button" aria-label={t('dlg.close')} onClick={() => ref.current?.close()}>×</button>
+        <h2 className="luz-modal__title" id="dlg-title">{t('dlg.page', { n: r.page })}</h2>
       </div>
       <div className="luz-modal__body o-stack">
-        {r.reason && <p className="u-text-muted">Se leyó como imagen porque {r.reason}.</p>}
+        {r.reason && <p className="u-text-muted">{t('dlg.why', { r: reasonText(r.reason) })}</p>}
         <div className="page-dialog__grid">
-          {img ? <img className="page-preview" src={img} alt={'Página ' + r.page + ' del PDF'} /> : <p>Cargando la página…</p>}
+          {img ? <img className="page-preview" src={img} alt={t('dlg.img', { n: r.page })} /> : <p>{t('dlg.loading')}</p>}
           <div className="luz-field">
-            <label className="luz-field__label" htmlFor="page-text">Texto de la página</label>
+            <label className="luz-field__label" htmlFor="page-text">{t('dlg.text')}</label>
             <textarea className="luz-input luz-input--textarea page-text" id="page-text" dir={dir} value={text} onChange={(e) => setText(e.target.value)} />
-            <p className="luz-field__helper">Deja una línea en blanco entre párrafos.</p>
+            <p className="luz-field__helper">{t('dlg.textHelp')}</p>
           </div>
         </div>
         <details>
-          <summary>Volver a leer la página con otros ajustes</summary>
+          <summary>{t('dlg.reread')}</summary>
           <div className="o-stack">
-            <div className="langs" role="group" aria-label="Idiomas">
-              {LANGS.map((l) => (
+            <div className="langs" role="group" aria-label={t('dlg.langs')}>
+              {BOOK_LANGS.map((l) => (
                 <label key={l.code}>
                   <input
                     type="checkbox"
                     checked={opts.langs.includes(l.code)}
                     onChange={(e) => setOpts({ ...opts, langs: e.target.checked ? [...opts.langs, l.code] : opts.langs.filter((x) => x !== l.code) })}
                   />
-                  {l.name}
+                  {t(l.key)}
                 </label>
               ))}
             </div>
-            <select className="luz-select" aria-label="Organización de la página" value={opts.psm} onChange={(e) => setOpts({ ...opts, psm: e.target.value as OcrSettings['psm'] })}>
-              <option value="3">Detectar sola</option>
-              <option value="4">Una sola columna</option>
-              <option value="6">Un único bloque</option>
+            <select className="luz-select" aria-label={t('dlg.psm')} value={opts.psm} onChange={(e) => setOpts({ ...opts, psm: e.target.value as OcrSettings['psm'] })}>
+              <option value="3">{t('dlg.psm3')}</option>
+              <option value="4">{t('dlg.psm4')}</option>
+              <option value="6">{t('dlg.psm6')}</option>
             </select>
-            <select className="luz-select" aria-label="Limpieza de la imagen" value={opts.preprocess} onChange={(e) => setOpts({ ...opts, preprocess: e.target.value as OcrSettings['preprocess'] })}>
-              <option value="full">Limpieza completa</option>
-              <option value="light">Limpieza suave</option>
-              <option value="none">Sin limpieza</option>
+            <select className="luz-select" aria-label={t('dlg.pre')} value={opts.preprocess} onChange={(e) => setOpts({ ...opts, preprocess: e.target.value as OcrSettings['preprocess'] })}>
+              <option value="auto">{t('dlg.preAuto')}</option>
+              <option value="full">{t('dlg.preFull')}</option>
+              <option value="light">{t('dlg.preLight')}</option>
+              <option value="none">{t('dlg.preNone')}</option>
             </select>
             <div>
               <button
@@ -581,7 +888,7 @@ function PageDialog({ a, r, onClose, onChange }: { a: Analysis; r: PageResult; o
                 type="button"
                 disabled={!!working || !opts.langs.length}
                 onClick={async () => {
-                  setWorking('Leyendo la página…');
+                  setWorking(t('dlg.reading'));
                   try {
                     onChange(await reprocess(a, r.page, opts));
                   } finally {
@@ -589,7 +896,7 @@ function PageDialog({ a, r, onClose, onChange }: { a: Analysis; r: PageResult; o
                   }
                 }}
               >
-                {working || 'Volver a leer'}
+                {working || t('dlg.rereadBtn')}
               </button>
             </div>
           </div>
@@ -597,7 +904,7 @@ function PageDialog({ a, r, onClose, onChange }: { a: Analysis; r: PageResult; o
       </div>
       <div className="luz-modal__footer">
         <button className="luz-btn luz-btn--ghost" type="button" onClick={() => ref.current?.close()}>
-          Cerrar sin guardar
+          {t('dlg.closeNoSave')}
         </button>
         <button
           className="luz-btn luz-btn--primary"
@@ -607,7 +914,7 @@ function PageDialog({ a, r, onClose, onChange }: { a: Analysis; r: PageResult; o
             ref.current?.close();
           }}
         >
-          Guardar texto
+          {t('dlg.save')}
         </button>
       </div>
     </dialog>

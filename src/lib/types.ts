@@ -24,7 +24,7 @@ export interface PageImage {
 export interface OcrSettings {
   langs: Lang[];
   psm: '3' | '4' | '6';
-  preprocess: 'full' | 'light' | 'none';
+  preprocess: 'auto' | 'full' | 'light' | 'none';
 }
 
 export interface ConvertSettings extends OcrSettings {
