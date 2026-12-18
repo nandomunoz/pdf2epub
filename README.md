@@ -2,7 +2,7 @@
 
 **Convierte un PDF de texto o escaneado, en español, inglés o árabe, en un EPUB que se adapta a la pantalla. Todo pasa en tu navegador: el PDF no se sube a ningún sitio.**
 
-Web: https://nandomunoz.com/pdf2epub/ · Se instala en Android desde el menú del navegador ("Añadir a pantalla de inicio") y funciona sin conexión.
+Web: https://nandomunoz.com/pdf2epub/ (en [español](https://nandomunoz.com/pdf2epub/?lang=es), [English](https://nandomunoz.com/pdf2epub/?lang=en) y [العربية](https://nandomunoz.com/pdf2epub/?lang=ar)) · Se instala en Android desde el menú del navegador ("Añadir a pantalla de inicio") y funciona sin conexión.
 
 - [Qué hace](#qué-hace)
 - [Cómo se usa](#cómo-se-usa)
@@ -20,6 +20,7 @@ Web: https://nandomunoz.com/pdf2epub/ · Se instala en Android desde el menú de
 - **Maquetación**: detecta dos columnas (de derecha a izquierda en árabe), conserva las imágenes de los PDF de texto y mete las tablas y las fórmulas como imagen para que no se desordenen.
 - **Sigue donde lo dejaste**: cada página se guarda en el navegador (IndexedDB) al terminarla. Si cierras la página, abre el mismo PDF y seguirá desde ahí.
 - **Revisión**: marca las páginas leídas con poca confianza. Puedes volver a leerlas con otros ajustes o corregir el texto a mano antes de descargar.
+- **Web en tres idiomas**: español, inglés y árabe (de derecha a izquierda), con modo claro, oscuro y de contraste alto, y una sección de preguntas frecuentes con buscador. El idioma sale de `?lang=`, de la última elección o del navegador.
 - **EPUB 3 válido** (lo comprueba EPUBCheck en cada cambio), con portada, índice, lista de páginas y `toc.ncx` para lectores antiguos.
 
 ## Cómo se usa
@@ -42,6 +43,8 @@ Web: https://nandomunoz.com/pdf2epub/ · Se instala en Android desde el menú de
 | Cabeceras, títulos, párrafos entre páginas, capítulos | `src/lib/assemble.ts` | — |
 | EPUB 3 | `src/lib/epub.ts` | JSZip |
 | Interfaz | `src/App.tsx` | React y LUZ (tema oslo) |
+| Textos de la web en es, en y ar | `src/i18n.ts` | — |
+| Preguntas frecuentes | `src/faq.ts` | — |
 
 Los archivos pesados (núcleos de Tesseract, OpenCV, mapas de pdf.js) se sirven desde `vendor/` y se guardan en caché la primera vez que se usan. Los modelos de cada idioma se descargan de jsDelivr la primera vez y quedan guardados, así que después funciona sin conexión.
 
@@ -84,5 +87,7 @@ El código de este proyecto tiene licencia [MIT](LICENSE). Usa estas librerías,
 - [React](https://react.dev): MIT
 
 ---
+
+Los textos en inglés y árabe de la web y de las preguntas frecuentes los ha traducido una IA y aún no los ha revisado una persona.
 
 Este README lo ha redactado una IA (Claude).

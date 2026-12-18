@@ -1,12 +1,17 @@
 import type { BookMeta, ConvertSettings, Lang, OcrSettings, Para, PageImage, PageResult } from './types';
-import { cropToBlob, extractItems, freeCanvas, imageBoxes, ocrScale, openPdf, readInfo, readOutline, renderPage, type PDFDocumentProxy } from './pdf';
+import { cropToBlob, extractItems, freeCanvas, imageBoxes, ocrScale, openPdf, readInfo, readOutline, renderPage, scanPpi, type PDFDocumentProxy, type PDFPageProxy } from './pdf';
+
+/** Escala de OCR adaptada a la resolución del escaneo. */
+async function scaleFor(page: PDFPageProxy): Promise<number> {
+  return ocrScale(page, await scanPpi(page).catch(() => null));
+}
 import { buildLines, columnGroups, linesToParas, splitRegions, toPara, type Box } from './layout';
-import { detectLangs, dirOf, textQuality } from './text';
+import { detectLangs, dirOf, textQuality, type Reason } from './text';
 import { preprocess } from './preprocess';
 import { ensurePool, recognize, terminatePool, type LoadListener } from './ocr';
 import * as db from './db';
 import { assemble } from './assemble';
-import { buildEpub, type EpubImage } from './epub';
+import { buildEpub, EPUB_LABELS, type EpubImage } from './epub';
 
 export interface Analysis {
   file: File;
@@ -47,12 +52,14 @@ function samplePages(n: number, k = 8): number[] {
 }
 
 /** Abre el PDF, mira unas páginas y propone título, autor e idiomas. */
-export async function analyze(file: File, onStatus: (s: string) => void): Promise<Analysis> {
-  onStatus('Abriendo el PDF…');
+export type Status = 'open' | 'sample' | 'ocrLang';
+
+export async function analyze(file: File, onStatus: (s: Status) => void): Promise<Analysis> {
+  onStatus('open');
   const id = await fingerprint(file);
   const pdf = await openPdf(await file.arrayBuffer());
   const [info, outline, saved, done] = await Promise.all([readInfo(pdf), readOutline(pdf), db.getBook(id), db.donePages(id)]);
-  onStatus('Mirando qué tipo de páginas tiene…');
+  onStatus('sample');
   let textPages = 0;
   let ocrPages = 0;
   let sampleText = '';
@@ -69,7 +76,7 @@ export async function analyze(file: File, onStatus: (s: string) => void): Promis
   }
   let detected = detectLangs(sampleText);
   if (!detected.length) {
-    onStatus('Reconociendo una página de muestra para saber el idioma…');
+    onStatus('ocrLang');
     detected = await detectByOcr(pdf, pages[Math.floor(pages.length / 2)]).catch(() => []);
   }
   if (!detected.length) detected = ['spa'];
@@ -79,7 +86,7 @@ export async function analyze(file: File, onStatus: (s: string) => void): Promis
     author: info.author,
     langs: detected,
     psm: '3',
-    preprocess: 'full',
+    preprocess: 'auto',
     forceOcr: false,
     workers: defaultWorkers(),
   };
@@ -90,7 +97,7 @@ export async function analyze(file: File, onStatus: (s: string) => void): Promis
 async function detectByOcr(pdf: PDFDocumentProxy, p: number): Promise<Lang[]> {
   await ensurePool(['ara', 'eng', 'spa'], '3', 1);
   const page = await pdf.getPage(p);
-  const canvas = await renderPage(page, Math.min(2.5, ocrScale(page)));
+  const canvas = await renderPage(page, Math.min(2.5, await scaleFor(page)));
   try {
     const { paras } = await recognize(canvas);
     return detectLangs(paras.map((x) => x.text).join(' '));
@@ -111,14 +118,14 @@ export interface Progress {
 }
 
 /** Intenta sacar la página del texto del PDF. Devuelve null y el motivo si hay que hacer OCR. */
-async function textPage(pdf: PDFDocumentProxy, bookId: string, p: number, force: boolean): Promise<PageResult | { reason: string }> {
+async function textPage(pdf: PDFDocumentProxy, bookId: string, p: number, force: boolean): Promise<PageResult | { reason: Reason }> {
   const page = await pdf.getPage(p);
   try {
     const { items, W, H } = await extractItems(page);
     const raw = items.map((i) => i.str).join(' ');
     const q = textQuality(raw);
-    if (force) return { reason: 'se pidió OCR en todas las páginas' };
-    if (!q.ok) return { reason: q.reason ?? 'texto no válido' };
+    if (force) return { reason: 'forced' };
+    if (!q.ok) return { reason: q.reason ?? 'unreadable' };
     const rtl = dirOf(raw) === 'rtl';
     type Entry = { y0: number; para: Para } & Box;
     const groups = columnGroups(items, W, rtl);
@@ -157,18 +164,28 @@ async function textPage(pdf: PDFDocumentProxy, bookId: string, p: number, force:
   }
 }
 
+/** Por debajo de esta confianza, el modo automático prueba también sin limpieza. */
+const AUTO_RETRY = 80;
+
 /** Renderiza, prepara y reconoce una página. */
 export async function ocrPage(pdf: PDFDocumentProxy, bookId: string, p: number, s: OcrSettings): Promise<PageResult> {
   const page = await pdf.getPage(p);
-  const canvas = await renderPage(page, ocrScale(page));
+  const canvas = await renderPage(page, await scaleFor(page));
   try {
-    if (s.preprocess !== 'none') {
-      const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
-      const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
-      const out = await preprocess(img, s.preprocess);
-      if (out.width === canvas.width && out.height === canvas.height) ctx.putImageData(out, 0, 0);
+    const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
+    const original = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    const read = async (mode: OcrSettings['preprocess']) => {
+      const out = mode === 'none' ? original : await preprocess(original, mode);
+      ctx.putImageData(out.width === canvas.width && out.height === canvas.height ? out : original, 0, 0);
+      return recognize(canvas);
+    };
+    // Automática: con limpieza; si la confianza sale baja, también sin limpieza, y se queda la mejor
+    let best = await read(s.preprocess === 'auto' ? 'full' : s.preprocess);
+    if (s.preprocess === 'auto' && best.confidence < AUTO_RETRY) {
+      const plain = await read('none');
+      if (plain.confidence > best.confidence) best = plain;
     }
-    const { paras, confidence } = await recognize(canvas);
+    const { paras, confidence } = best;
     return { bookId, page: p, source: 'ocr', confidence, paras, images: [], ocr: { langs: s.langs, psm: s.psm, preprocess: s.preprocess } };
   } finally {
     freeCanvas(canvas);
@@ -195,7 +212,7 @@ export async function convert(a: Analysis, onProgress: (p: Progress) => void, si
   (navigator.storage as any)?.persist?.().catch(() => undefined);
   const done = await db.donePages(book.id);
   const total = book.numPages;
-  const pending: { p: number; reason: string }[] = [];
+  const pending: { p: number; reason: Reason }[] = [];
   let count = done.size;
   const report = (phase: Progress['phase'], ocrDone = 0) => onProgress({ done: count, total, phase, ocrDone, ocrTotal: pending.length });
   report('text');
@@ -270,7 +287,8 @@ export type CoverChoice = { kind: 'first' } | { kind: 'none' } | { kind: 'file';
 /** Monta el EPUB con lo guardado. */
 export async function makeEpub(a: Analysis, cover: CoverChoice): Promise<Blob> {
   const pages = await db.getPages(a.book.id);
-  const chapters = assemble(pages, a.book.outline, a.book.numPages);
+  const L = EPUB_LABELS[a.book.settings.langs[0] ?? 'spa'];
+  const chapters = assemble(pages, a.book.outline, a.book.numPages, { pages: L.pages, start: L.start });
   const images = new Map<string, EpubImage>();
   for (const pg of pages) for (const im of pg.images) images.set(im.id, { data: im.blob, mime: im.mime });
   const coverImg =

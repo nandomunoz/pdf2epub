@@ -1,7 +1,7 @@
 import { createWorker, type Worker as TWorker } from 'tesseract.js';
 import type { Lang, OcrSettings, Para } from './types';
 import { columnGroups, toPara, type ParaDraft } from './layout';
-import { cleanOcr, dirOf, joinLines, normalizeArabic } from './text';
+import { cleanOcr, dirOf, isPageNumber, isSpeck, joinLines, normalizeArabic } from './text';
 
 const url = (p: string) => new URL(import.meta.env.BASE_URL + p, location.href).href;
 
@@ -80,21 +80,39 @@ function parse(data: any, W: number, H: number) {
   let words = 0;
   for (const b of data.blocks ?? []) {
     for (const p of b.paragraphs ?? []) {
-      let text = '';
-      const hs: number[] = [];
+      // Tesseract a veces mete en un párrafo una línea lejana (el número de página): se corta por huecos grandes
+      let cur: { text: string; hs: number[]; x0: number; x1: number; y0: number; y1: number; page: boolean } | null = null;
+      const flush = () => {
+        if (!cur) return;
+        const text = cleanOcr(normalizeArabic(cur.text));
+        if (text) drafts.push({ text, dir: dirOf(text), h: median(cur.hs), x0: cur.x0, x1: cur.x1, y0: cur.y0, y1: cur.y1 });
+        cur = null;
+      };
       for (const l of p.lines ?? []) {
-        text = joinLines(text, String(l.text || '').trim());
-        hs.push(l.bbox.y1 - l.bbox.y0);
-        for (const wd of l.words ?? []) {
+        const ws = (l.words ?? []) as { text: string; confidence: number; bbox: { y0: number; y1: number } }[];
+        for (const wd of ws) {
           const n = String(wd.text || '').length;
           confSum += wd.confidence * n;
           confN += n;
           words++;
         }
+        // Fuera las motas pegadas a texto real; una línea que es solo un número (la página) se queda
+        const real = ws.filter((wd) => /\p{L}/u.test(String(wd.text)));
+        const lh = median(real.map((wd) => wd.bbox.y1 - wd.bbox.y0)) || 1;
+        const kept = real.length ? ws.filter((wd) => !isSpeck(String(wd.text), wd.confidence, (wd.bbox.y1 - wd.bbox.y0) / lh)) : ws.filter((wd) => String(wd.text).trim());
+        const lineText = kept.length ? kept.map((wd) => String(wd.text).trim()).join(' ') : ws.length ? '' : String(l.text || '').trim();
+        if (!lineText) continue;
+        const h = l.bbox.y1 - l.bbox.y0;
+        const page = isPageNumber(lineText);
+        if (cur && (page || cur.page || l.bbox.y0 - cur.y1 > 1.5 * Math.max(h, median(cur.hs)))) flush();
+        if (!cur) cur = { text: '', hs: [], x0: l.bbox.x0, x1: l.bbox.x1, y0: l.bbox.y0, y1: l.bbox.y1, page };
+        cur.text = joinLines(cur.text, lineText);
+        cur.hs.push(h);
+        cur.x0 = Math.min(cur.x0, l.bbox.x0);
+        cur.x1 = Math.max(cur.x1, l.bbox.x1);
+        cur.y1 = Math.max(cur.y1, l.bbox.y1);
       }
-      text = cleanOcr(normalizeArabic(text));
-      if (!text) continue;
-      drafts.push({ text, dir: dirOf(text), h: median(hs), x0: p.bbox.x0, x1: p.bbox.x1, y0: p.bbox.y0, y1: p.bbox.y1 });
+      flush();
     }
   }
   const rtl = drafts.filter((d) => d.dir === 'rtl').length > drafts.length / 2;

@@ -31,13 +31,27 @@ await new Promise((res, rej) => {
 const browser = await chromium.launch({ channel: process.env.PW_CHANNEL || undefined });
 let failed = 0;
 try {
+  // Capturas del landing: cada idioma en cada modo de color
+  if (!only.length) {
+    for (const lang of ['es', 'en', 'ar']) {
+      for (const mode of ['light', 'dark', 'high-contrast']) {
+        const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+        await ctx.addInitScript((m) => localStorage.setItem('luz-theme', m), mode);
+        const page = await ctx.newPage();
+        await page.goto('http://localhost:4173/pdf2epub/?lang=' + lang);
+        await page.locator('.footer').waitFor();
+        await page.screenshot({ path: OUT + 'screens/0-landing-' + lang + '-' + mode + '.png', fullPage: true });
+        await ctx.close();
+      }
+    }
+  }
   for (const name of files) {
     const ctx = await browser.newContext({ acceptDownloads: true, viewport: { width: 1280, height: 900 } });
     const page = await ctx.newPage();
     const errors = [];
     page.on('pageerror', (e) => errors.push(String(e)));
     const t0 = Date.now();
-    await page.goto('http://localhost:4173/pdf2epub/');
+    await page.goto('http://localhost:4173/pdf2epub/?lang=es');
     if (name === files[0]) await page.screenshot({ path: OUT + 'screens/1-inicio.png', fullPage: true });
     await page.setInputFiles('input[type=file][accept^="application/pdf"]', root + 'tests/fixtures/' + name + '.pdf');
     const go = page.getByRole('button', { name: /^(Convertir|Seguir convirtiendo)$/ });

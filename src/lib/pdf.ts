@@ -129,12 +129,49 @@ export async function renderPage(page: PDFPageProxy, scale: number): Promise<HTM
   return canvas;
 }
 
-/** Escala para OCR: 300 ppp, con un tope de píxeles según la memoria del equipo. */
-export function ocrScale(page: PDFPageProxy): number {
+/**
+ * Escala para OCR. Si la página es un escaneo, se lee a unas 2 veces su resolución propia (entre 150 y 300 ppp):
+ * ampliar mucho un escaneo pobre agranda el ruido y Tesseract lee peor. Si no, 300 ppp.
+ * Siempre con un tope de píxeles según la memoria del equipo.
+ */
+export function ocrScale(page: PDFPageProxy, scanPpi?: number | null): number {
   const vp = page.getViewport({ scale: 1 });
   const mem = (navigator as any).deviceMemory ?? 8;
   const maxPx = mem <= 4 ? 8e6 : 14e6;
-  return Math.min(300 / 72, Math.sqrt(maxPx / (vp.width * vp.height)));
+  const dpi = scanPpi ? Math.min(300, Math.max(150, scanPpi * 2)) : 300;
+  return Math.min(dpi / 72, Math.sqrt(maxPx / (vp.width * vp.height)));
+}
+
+/** Resolución propia (ppp) de la imagen que ocupa la mayor parte de la página, o null si la página no es un escaneo. */
+export async function scanPpi(page: PDFPageProxy): Promise<number | null> {
+  const vp = page.getViewport({ scale: 1 });
+  const ops = await page.getOperatorList();
+  const O = pdfjs.OPS as Record<string, number>;
+  let ctm: number[] = [1, 0, 0, 1, 0, 0];
+  const stack: number[][] = [];
+  let best: { area: number; ppi: number } | null = null;
+  for (let i = 0; i < ops.fnArray.length; i++) {
+    const fn = ops.fnArray[i];
+    const args = ops.argsArray[i] as any;
+    if (fn === O.save) stack.push(ctm);
+    else if (fn === O.restore) ctm = stack.pop() ?? ctm;
+    else if (fn === O.transform) ctm = pdfjs.Util.transform(ctm, Array.from(args as ArrayLike<number>)) as number[];
+    else if (fn === O.paintFormXObjectBegin) {
+      stack.push(ctm);
+      const m = args?.[0];
+      if (m && m.length === 6) ctm = pdfjs.Util.transform(ctm, Array.from(m as ArrayLike<number>)) as number[];
+    } else if (fn === O.paintFormXObjectEnd) ctm = stack.pop() ?? ctm;
+    else if (fn === O.paintImageXObject || fn === O.paintInlineImageXObject) {
+      const px = fn === O.paintImageXObject ? Number(args?.[1]) : Number(args?.[0]?.width);
+      const w = Math.hypot(ctm[0], ctm[1]);
+      const h = Math.hypot(ctm[2], ctm[3]);
+      if (!px || !w) continue;
+      const area = w * h;
+      const ppi = px / (w / 72);
+      if (!best || area > best.area) best = { area, ppi };
+    }
+  }
+  return best && best.area >= vp.width * vp.height * 0.4 ? Math.round(best.ppi) : null;
 }
 
 export function cropToBlob(canvas: HTMLCanvasElement, b: Box, scale: number, mime: 'image/jpeg' | 'image/png'): Promise<Blob | null> {

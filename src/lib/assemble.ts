@@ -89,7 +89,14 @@ interface Split {
 }
 
 /** Parte el libro en capítulos: marcadores del PDF, si no títulos detectados, si no bloques de páginas. */
-export function toChapters(blocks: Block[], outline: OutlineEntry[], numPages: number, chunk = 20): Chapter[] {
+export interface ChapterLabels {
+  pages: (a: number, b: number) => string;
+  start: string;
+}
+
+const ES_LABELS: ChapterLabels = { pages: (a, b) => 'Páginas ' + a + '–' + b, start: 'Inicio' };
+
+export function toChapters(blocks: Block[], outline: OutlineEntry[], numPages: number, chunk = 20, labels: ChapterLabels = ES_LABELS): Chapter[] {
   const pageAt = new Map<number, number>();
   blocks.forEach((b, i) => {
     if (b.kind === 'pagebreak') pageAt.set(b.page, i);
@@ -126,14 +133,14 @@ export function toChapters(blocks: Block[], outline: OutlineEntry[], numPages: n
       const at = pageAt.get(p) ?? [...pageAt.entries()].find(([pg]) => pg >= p)?.[1];
       if (at == null) continue;
       if (splits.length && splits[splits.length - 1].at === at) continue;
-      splits.push({ at, title: 'Páginas ' + p + '–' + Math.min(numPages, p + chunk - 1), depth: 0 });
+      splits.push({ at, title: labels.pages(p, Math.min(numPages, p + chunk - 1)), depth: 0 });
     }
   }
   splits.sort((a, b) => a.at - b.at);
   const chapters: Chapter[] = [];
   const first = splits[0]?.at ?? blocks.length;
   const front = blocks.slice(0, first);
-  if (front.some((b) => b.kind === 'p' || b.kind === 'h' || b.kind === 'img')) chapters.push({ title: 'Inicio', depth: 0, blocks: front });
+  if (front.some((b) => b.kind === 'p' || b.kind === 'h' || b.kind === 'img')) chapters.push({ title: labels.start, depth: 0, blocks: front });
   else if (splits.length) splits[0].at = 0;
   splits.forEach((s, i) => {
     const end = i + 1 < splits.length ? splits[i + 1].at : blocks.length;
@@ -143,6 +150,6 @@ export function toChapters(blocks: Block[], outline: OutlineEntry[], numPages: n
   return chapters;
 }
 
-export function assemble(pages: PageResult[], outline: OutlineEntry[], numPages: number): Chapter[] {
-  return toChapters(toBlocks([...pages].sort((a, b) => a.page - b.page)), outline, numPages);
+export function assemble(pages: PageResult[], outline: OutlineEntry[], numPages: number, labels?: ChapterLabels): Chapter[] {
+  return toChapters(toBlocks([...pages].sort((a, b) => a.page - b.page)), outline, numPages, 20, labels);
 }
