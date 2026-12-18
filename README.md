@@ -13,7 +13,7 @@ Web: https://nandomunoz.com/pdf2epub/ (en [español](https://nandomunoz.com/pdf2
 ## Qué hace
 
 - **Lee el texto del PDF** cuando lo tiene. Si una página no tiene texto, o el texto sale roto (fuentes sin mapa Unicode, árabe al revés, letras sin sentido), esa página se lee como imagen con OCR.
-- **OCR local** con Tesseract (modelos `best_int`), sin ningún servicio en la nube. Antes del OCR, OpenCV limpia la imagen: endereza, quita manchas, binariza y borra los bordes negros del escáner.
+- **OCR local** con Tesseract (modelos `best_int`), sin ningún servicio en la nube. Cada escaneo se lee a unas 2 veces su resolución propia. Antes del OCR, OpenCV limpia la imagen: endereza, quita ruido, sube el contraste local (CLAHE), amplía la letra pequeña y binariza con Sauvola, un umbral pensado para papel viejo. Si una página sale dudosa, se lee otra vez en grises y se junta línea a línea con la primera lectura. Si aun así es ilegible, va al libro como imagen de la página en vez de texto basura. Se quitan las marcas de agua de las webs de libros escaneados y los adornos ilegibles de los bordes.
 - **Árabe de verdad**: normaliza las formas de presentación sin tocar los diacríticos ni el tatweel, y el EPUB va de derecha a izquierda (`dir="rtl"` y `page-progression-direction="rtl"`).
 - **No borra contenido**: las cabeceras y los números de página se conservan, pequeños y en gris. Une las líneas en párrafos, deshace los guiones de fin de línea cuando la palabra es clara y junta los párrafos partidos entre páginas.
 - **Capítulos**: usa el índice del PDF si lo tiene; si no, busca los títulos (por tamaño de letra o por palabras como Capítulo, Chapter, الفصل o باب); si tampoco, parte el libro en bloques de 20 páginas.
@@ -85,6 +85,7 @@ El código de este proyecto tiene licencia [MIT](LICENSE). Usa estas librerías,
 - [JSZip](https://github.com/Stuk/jszip): MIT o GPLv3 (se usa con MIT)
 - [idb](https://github.com/jakearchibald/idb): ISC
 - [React](https://react.dev): MIT
+- [arabic-pdf2ebook](https://github.com/Blhota/arabic-pdf2ebook): Apache 2.0. La limpieza "libro" (CLAHE, Sauvola, medida de la altura de línea y ampliación Lanczos), el guardar como imagen las páginas ilegibles y los patrones de marcas de agua están adaptados de su código Python a TypeScript.
 
 ---
 

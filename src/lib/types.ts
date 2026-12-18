@@ -24,7 +24,7 @@ export interface PageImage {
 export interface OcrSettings {
   langs: Lang[];
   psm: '3' | '4' | '6';
-  preprocess: 'auto' | 'full' | 'light' | 'none';
+  preprocess: 'auto' | 'book' | 'gray' | 'full' | 'light' | 'none';
 }
 
 export interface ConvertSettings extends OcrSettings {
@@ -46,6 +46,8 @@ export interface PageResult {
   ocr?: OcrSettings;
   /** Por qué se usó OCR. */
   reason?: string;
+  /** El OCR no pudo leerla: va en el libro como imagen de la página. */
+  asImage?: boolean;
 }
 
 export interface OutlineEntry {

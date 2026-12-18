@@ -148,6 +148,13 @@ export function arabicPunct(s: string): string {
   return quotes.replace(/(?<=[\u{0621}-\u{064A}\u{064B}-\u{0652}])[,;?]/gu, (c) => AR_PUNCT[c]);
 }
 
+const WATERMARKS = [/https?:\/\/\S+/iu, /www\.\S+/iu, /kotob\s*\.?\s*has\s*\.?\s*it/iu, /noor[\s-]*book/iu, /مكتبة\s+نور/u];
+/** Línea corta con una marca de agua de las webs de libros escaneados (patrones tomados de arabic-pdf2ebook). */
+export function isWatermark(line: string): boolean {
+  const t = line.trim();
+  return t.length <= 80 && WATERMARKS.some((re) => re.test(t));
+}
+
 /** Una "palabra" del OCR que es solo una mota: sin letras, muy corta, y leída con poca confianza o mucho más pequeña que la línea. */
 export function isSpeck(word: string, confidence: number, size = 1): boolean {
   const w = word.replace(BIDI_MARKS, '').trim();

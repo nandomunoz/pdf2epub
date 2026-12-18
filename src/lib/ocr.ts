@@ -1,7 +1,7 @@
 import { createWorker, type Worker as TWorker } from 'tesseract.js';
 import type { Lang, OcrSettings, Para } from './types';
 import { columnGroups, toPara, type ParaDraft } from './layout';
-import { cleanOcr, dirOf, isPageNumber, isSpeck, joinLines, normalizeArabic } from './text';
+import { cleanOcr, dirOf, isPageNumber, isSpeck, isWatermark, joinLines, normalizeArabic } from './text';
 
 const url = (p: string) => new URL(import.meta.env.BASE_URL + p, location.href).href;
 
@@ -62,18 +62,80 @@ const median = (xs: number[]) => {
   return s[Math.floor(s.length / 2)];
 };
 
-/** Reconoce el texto de una página ya renderizada y lo devuelve en párrafos ordenados. */
-export async function recognize(canvas: HTMLCanvasElement): Promise<{ paras: Para[]; confidence: number; words: number }> {
+/** Lectura en bruto de Tesseract, con el tamaño de la imagen leída. */
+export interface RawRead {
+  data: any;
+  W: number;
+  H: number;
+}
+
+/** Lee una página ya renderizada y devuelve la lectura en bruto. */
+export async function recognizeRaw(canvas: HTMLCanvasElement): Promise<RawRead> {
   const w = await acquire();
   try {
     const { data } = await w.recognize(canvas, {}, { blocks: true, text: false });
-    return parse(data, canvas.width, canvas.height);
+    return { data, W: canvas.width, H: canvas.height };
   } finally {
     release(w);
   }
 }
 
-function parse(data: any, W: number, H: number) {
+/** Reconoce el texto de una página ya renderizada y lo devuelve en párrafos ordenados. */
+export async function recognize(canvas: HTMLCanvasElement): Promise<{ paras: Para[]; confidence: number; words: number }> {
+  return parseRead(await recognizeRaw(canvas));
+}
+
+const scaleBox = (b: any, f: number) => ({ ...b, x0: b.x0 * f, x1: b.x1 * f, y0: b.y0 * f, y1: b.y1 * f });
+
+/**
+ * Junta varias lecturas de la misma página: cada línea de la primera se cambia por la misma línea
+ * de otra lectura cuando esa la leyó con más confianza. Las lecturas pueden tener tamaños distintos.
+ */
+export function mergeReads(reads: RawRead[]): RawRead {
+  const [base, ...others] = reads;
+  if (!others.length) return base;
+  const lines = (r: RawRead) => (r.data.blocks ?? []).flatMap((b: any) => (b.paragraphs ?? []).flatMap((p: any) => p.lines ?? []));
+  const candidates = others.map((r) => ({ f: base.H / r.H, lines: lines(r) }));
+  const data = structuredCloneish(base.data);
+  for (const b of data.blocks ?? []) {
+    for (const p of b.paragraphs ?? []) {
+      p.lines = (p.lines ?? []).map((l: any) => {
+        const yc = (l.bbox.y0 + l.bbox.y1) / 2;
+        const h = Math.max(1, l.bbox.y1 - l.bbox.y0);
+        let best = l;
+        for (const c of candidates) {
+          for (const m of c.lines) {
+            const my = ((m.bbox.y0 + m.bbox.y1) / 2) * c.f;
+            const overlapX = Math.min(l.bbox.x1, m.bbox.x1 * c.f) - Math.max(l.bbox.x0, m.bbox.x0 * c.f);
+            if (Math.abs(my - yc) < h * 0.5 && overlapX > 0 && m.confidence > best.confidence + 2) {
+              best = { ...m, bbox: scaleBox(m.bbox, c.f), words: (m.words ?? []).map((w: any) => ({ ...w, bbox: scaleBox(w.bbox, c.f) })) };
+            }
+          }
+        }
+        return best;
+      });
+    }
+  }
+  return { data, W: base.W, H: base.H };
+}
+
+/** Copia lo que usa parse (bloques, párrafos, líneas y palabras) sin arrastrar el resto. */
+function structuredCloneish(data: any) {
+  return {
+    blocks: (data.blocks ?? []).map((b: any) => ({
+      paragraphs: (b.paragraphs ?? []).map((p: any) => ({ bbox: p.bbox, lines: [...(p.lines ?? [])] })),
+    })),
+  };
+}
+
+/** Línea que no es texto del libro: una marca de agua, o una línea casi ilegible en el borde (adornos, manchas). */
+function isJunkLine(text: string, confidence: number, yc: number, H: number): boolean {
+  if (isWatermark(text)) return true;
+  const edge = yc < H * 0.12 || yc > H * 0.9;
+  return edge && confidence < 45;
+}
+
+export function parseRead({ data, W, H }: RawRead) {
   const drafts: ParaDraft[] = [];
   let confSum = 0;
   let confN = 0;
@@ -102,6 +164,7 @@ function parse(data: any, W: number, H: number) {
         const kept = real.length ? ws.filter((wd) => !isSpeck(String(wd.text), wd.confidence, (wd.bbox.y1 - wd.bbox.y0) / lh)) : ws.filter((wd) => String(wd.text).trim());
         const lineText = kept.length ? kept.map((wd) => String(wd.text).trim()).join(' ') : ws.length ? '' : String(l.text || '').trim();
         if (!lineText) continue;
+        if (isJunkLine(lineText, l.confidence ?? 100, (l.bbox.y0 + l.bbox.y1) / 2, H)) continue;
         const h = l.bbox.y1 - l.bbox.y0;
         const page = isPageNumber(lineText);
         if (cur && (page || cur.page || l.bbox.y0 - cur.y1 > 1.5 * Math.max(h, median(cur.hs)))) flush();

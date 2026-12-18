@@ -659,6 +659,7 @@ function Ready(props: {
                 <label className="luz-field__label" htmlFor="pre">{t('ready.pre')}</label>
                 <select className="luz-select" id="pre" value={s.preprocess} onChange={(e) => set('preprocess', e.target.value as OcrSettings['preprocess'])}>
                   <option value="auto">{t('ready.preAuto')}</option>
+                  <option value="book">{t('ready.preBook')}</option>
                   <option value="full">{t('ready.preFull')}</option>
                   <option value="light">{t('ready.preLight')}</option>
                   <option value="none">{t('ready.preNone')}</option>
@@ -745,6 +746,7 @@ function Converting({ p, eta, status, onStop }: { p: Progress | null; eta: strin
 function confidenceTag(r: PageResult) {
   if (r.source === 'text') return <span className="luz-tag luz-tag--gray">{t('tag.text')}</span>;
   if (r.edited) return <span className="luz-tag luz-tag--blue">{t('tag.edited')}</span>;
+  if (r.asImage) return <span className="luz-tag luz-tag--red">{t('tag.image', { n: r.confidence })}</span>;
   if (r.confidence >= DOUBTFUL) return <span className="luz-tag luz-tag--green">{t('tag.good', { n: r.confidence })}</span>;
   if (r.confidence >= 60) return <span className="luz-tag luz-tag--yellow">{t('tag.doubt', { n: r.confidence })}</span>;
   return <span className="luz-tag luz-tag--red">{t('tag.bad', { n: r.confidence })}</span>;
@@ -878,6 +880,7 @@ function PageDialog({ a, r, onClose, onChange }: { a: Analysis; r: PageResult; o
             </select>
             <select className="luz-select" aria-label={t('dlg.pre')} value={opts.preprocess} onChange={(e) => setOpts({ ...opts, preprocess: e.target.value as OcrSettings['preprocess'] })}>
               <option value="auto">{t('dlg.preAuto')}</option>
+              <option value="book">{t('dlg.preBook')}</option>
               <option value="full">{t('dlg.preFull')}</option>
               <option value="light">{t('dlg.preLight')}</option>
               <option value="none">{t('dlg.preNone')}</option>

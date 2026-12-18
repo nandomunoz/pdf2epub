@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { cleanOcr, arabicLooksReversed, detectLangs, isPageNumber, joinLines, looksLikeFormula, marginKey, normalizeArabic, textQuality, arabicPunct, isSpeck } from '../src/lib/text';
+import { cleanOcr, arabicLooksReversed, detectLangs, isPageNumber, joinLines, looksLikeFormula, marginKey, normalizeArabic, textQuality, arabicPunct, isSpeck, isWatermark } from '../src/lib/text';
 
 const AR = 'الحمد لله الذي علم بالقلم علم الإنسان ما لم يعلم والصلاة على النبي الكريم وعلى آله وصحبه أجمعين أما بعد فهذه رسالة مختصرة في المعرفة والحكمة والثقافة العربية';
 
@@ -83,6 +83,16 @@ describe('looksLikeFormula', () => {
   it('detecta fórmulas y no prosa', () => {
     expect(looksLikeFormula('x² + y² = r² ± √(a·b)')).toBe(true);
     expect(looksLikeFormula('El precio subió un 20 % en el año 2020.')).toBe(false);
+  });
+});
+
+describe('marcas de agua', () => {
+  it('reconoce las de las webs de libros escaneados y respeta el texto normal', () => {
+    expect(isWatermark('http://kotob.has.it/')).toBe(true);
+    expect(isWatermark('www.noor-book.com')).toBe(true);
+    expect(isWatermark('مكتبة نور')).toBe(true);
+    expect(isWatermark('عند حسن ظن إخواننا بنا ليس الأمر كذلك')).toBe(false);
+    expect(isWatermark('Véase www.ejemplo.com y el capítulo 3 para más detalles sobre la historia de la imprenta en Europa y su difusión')).toBe(false);
   });
 });
 
