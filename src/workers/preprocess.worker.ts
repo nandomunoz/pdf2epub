@@ -1,5 +1,6 @@
 /* Preprocesado de páginas escaneadas con OpenCV.js, fuera del hilo principal.
-   Escala de grises, enderezado, quitar ruido, binarización adaptativa y bordes negros. */
+   "book" (la que usa el modo automático): enderezar, quitar ruido, CLAHE, ampliar la letra pequeña y Sauvola.
+   "gray": lo mismo sin binarizar. "full" y "light": las limpiezas anteriores. */
 const ctx = self as any;
 let cvReady: Promise<any> | null = null;
 
@@ -63,13 +64,128 @@ function estimateSkew(cv: any, gray: any): number {
   return best;
 }
 
-function process(cv: any, img: ImageData, mode: 'full' | 'light'): ImageData {
+/**
+ * Métodos tomados de arabic-pdf2ebook (Blhota, Apache-2.0), preprocess/ops.py:
+ * CLAHE, binarización de Sauvola, medida de la altura de línea y ampliación Lanczos de la letra pequeña.
+ */
+function claheOf(cv: any, gray: any) {
+  try {
+    const c = new cv.CLAHE(2.0, new cv.Size(8, 8));
+    c.apply(gray, gray);
+    c.delete();
+  } catch {
+    cv.normalize(gray, gray, 0, 255, cv.NORM_MINMAX);
+  }
+}
+
+/** Sauvola con imágenes integrales: umbral = media · (1 + k · (desviación / 128 − 1)). */
+function sauvola(cv: any, gray: any, window = 31, k = 0.2) {
+  const W = gray.cols;
+  const H = gray.rows;
+  const g = gray.data as Uint8Array;
+  const S = new Float64Array((W + 1) * (H + 1));
+  const S2 = new Float64Array((W + 1) * (H + 1));
+  for (let y = 0; y < H; y++) {
+    let row = 0;
+    let row2 = 0;
+    for (let x = 0; x < W; x++) {
+      const v = g[y * W + x];
+      row += v;
+      row2 += v * v;
+      const i = (y + 1) * (W + 1) + x + 1;
+      S[i] = S[i - W - 1] + row;
+      S2[i] = S2[i - W - 1] + row2;
+    }
+  }
+  const r = window >> 1;
+  const out = new cv.Mat(H, W, cv.CV_8UC1);
+  const o = out.data as Uint8Array;
+  for (let y = 0; y < H; y++) {
+    const y0 = Math.max(0, y - r);
+    const y1 = Math.min(H, y + r + 1);
+    for (let x = 0; x < W; x++) {
+      const x0 = Math.max(0, x - r);
+      const x1 = Math.min(W, x + r + 1);
+      const n = (y1 - y0) * (x1 - x0);
+      const a = y1 * (W + 1) + x1, b = y0 * (W + 1) + x1, c = y1 * (W + 1) + x0, d = y0 * (W + 1) + x0;
+      const mean = (S[a] - S[b] - S[c] + S[d]) / n;
+      const sq = (S2[a] - S2[b] - S2[c] + S2[d]) / n;
+      const std = Math.sqrt(Math.max(sq - mean * mean, 0));
+      o[y * W + x] = g[y * W + x] > mean * (1 + k * (std / 128 - 1)) ? 255 : 0;
+    }
+  }
+  return out;
+}
+
+/** Mediana de la altura de las líneas de texto, por la proyección horizontal de la tinta. */
+function lineHeight(cv: any, gray: any): number {
+  const bin = new cv.Mat();
+  cv.threshold(gray, bin, 0, 255, cv.THRESH_BINARY_INV + cv.THRESH_OTSU);
+  const W = bin.cols;
+  const d = bin.data as Uint8Array;
+  const heights: number[] = [];
+  let run = 0;
+  for (let y = 0; y < bin.rows; y++) {
+    let ink = 0;
+    for (let x = 0; x < W; x++) if (d[y * W + x]) ink++;
+    if (ink / W > 0.01) run++;
+    else if (run) {
+      heights.push(run);
+      run = 0;
+    }
+  }
+  if (run) heights.push(run);
+  bin.delete();
+  const hs = heights.filter((h) => h >= 4 && h <= 400).sort((a, b) => a - b);
+  return hs.length ? hs[hs.length >> 1] : 0;
+}
+
+/** Endereza una imagen en grises (in situ si no hace falta) y la devuelve. */
+function deskewed(cv: any, gray: any) {
+  const angle = estimateSkew(cv, gray);
+  if (Math.abs(angle) < 0.15) return gray;
+  const M = cv.getRotationMatrix2D(new cv.Point(gray.cols / 2, gray.rows / 2), angle, 1);
+  const rotated = new cv.Mat();
+  cv.warpAffine(gray, rotated, M, new cv.Size(gray.cols, gray.rows), cv.INTER_LINEAR, cv.BORDER_CONSTANT, new cv.Scalar(255));
+  M.delete();
+  gray.delete();
+  return rotated;
+}
+
+/** Amplía con Lanczos si la letra es pequeña: Tesseract lee mejor con líneas de unos 35 px o más. */
+function upscaleSmall(cv: any, gray: any, target = 35) {
+  const est = lineHeight(cv, gray);
+  if (!est || est >= target * 0.8) return gray;
+  const f = Math.min(2, target / est);
+  if (f <= 1.05) return gray;
+  const big = new cv.Mat();
+  cv.resize(gray, big, new cv.Size(Math.round(gray.cols * f), Math.round(gray.rows * f)), 0, 0, cv.INTER_LANCZOS4);
+  gray.delete();
+  return big;
+}
+
+/** Libro: enderezar, quitar ruido, CLAHE, ampliar si hace falta y Sauvola. Gris: lo mismo sin binarizar. */
+function processBook(cv: any, gray: any, binarize: boolean, target = 35) {
+  cv.medianBlur(gray, gray, 3);
+  let g = deskewed(cv, gray);
+  claheOf(cv, g);
+  g = upscaleSmall(cv, g, target);
+  if (!binarize) return g;
+  const win = Math.max(15, Math.min(61, (Math.round(lineHeight(cv, g) * 1.2) | 1) || 31));
+  const bin = sauvola(cv, g, win, 0.2);
+  g.delete();
+  return bin;
+}
+
+function process(cv: any, img: ImageData, mode: 'full' | 'light' | 'book' | 'gray'): ImageData {
   const src = cv.matFromImageData(img);
   const gray = new cv.Mat();
   cv.cvtColor(src, gray, cv.COLOR_RGBA2GRAY);
   src.delete();
   let out = gray;
-  if (mode === 'light') {
+  if (mode === 'book' || mode === 'gray') {
+    out = processBook(cv, gray, mode === 'book');
+  } else if (mode === 'light') {
     cv.normalize(gray, gray, 0, 255, cv.NORM_MINMAX);
   } else {
     cv.medianBlur(gray, gray, 3);

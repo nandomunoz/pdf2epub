@@ -8,7 +8,7 @@ async function scaleFor(page: PDFPageProxy): Promise<number> {
 import { buildLines, columnGroups, linesToParas, splitRegions, toPara, type Box } from './layout';
 import { detectLangs, dirOf, textQuality, type Reason } from './text';
 import { preprocess } from './preprocess';
-import { ensurePool, recognize, terminatePool, type LoadListener } from './ocr';
+import { ensurePool, recognize, terminatePool, type LoadListener, recognizeRaw, mergeReads, parseRead } from './ocr';
 import * as db from './db';
 import { assemble } from './assemble';
 import { buildEpub, EPUB_LABELS, type EpubImage } from './epub';
@@ -164,8 +164,28 @@ async function textPage(pdf: PDFDocumentProxy, bookId: string, p: number, force:
   }
 }
 
-/** Por debajo de esta confianza, el modo automático prueba también sin limpieza. */
+/** Por debajo de esta confianza, el modo automático hace una segunda lectura y junta las dos, línea a línea. */
 const AUTO_RETRY = 80;
+/** Por debajo de esta confianza, la página se guarda como imagen: es mejor que texto ilegible (idea de arabic-pdf2ebook). */
+const KEEP_AS_IMAGE = 40;
+
+/** La página renderizada, reducida a una altura legible, como JPEG. */
+function pageJpeg(canvas: HTMLCanvasElement, img: ImageData): Promise<Blob | null> {
+  const maxH = 1400;
+  const f = Math.min(1, maxH / img.height);
+  const src = document.createElement('canvas');
+  src.width = img.width;
+  src.height = img.height;
+  src.getContext('2d')!.putImageData(img, 0, 0);
+  const out = document.createElement('canvas');
+  out.width = Math.round(img.width * f);
+  out.height = Math.round(img.height * f);
+  const ctx = out.getContext('2d')!;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(src, 0, 0, out.width, out.height);
+  freeCanvas(src);
+  return new Promise((res) => out.toBlob((b) => (freeCanvas(out), res(b)), 'image/jpeg', 0.75));
+}
 
 /** Renderiza, prepara y reconoce una página. */
 export async function ocrPage(pdf: PDFDocumentProxy, bookId: string, p: number, s: OcrSettings): Promise<PageResult> {
@@ -176,17 +196,33 @@ export async function ocrPage(pdf: PDFDocumentProxy, bookId: string, p: number, 
     const original = ctx.getImageData(0, 0, canvas.width, canvas.height);
     const read = async (mode: OcrSettings['preprocess']) => {
       const out = mode === 'none' ? original : await preprocess(original, mode);
-      ctx.putImageData(out.width === canvas.width && out.height === canvas.height ? out : original, 0, 0);
-      return recognize(canvas);
+      // La limpieza "libro" puede ampliar la imagen si la letra es pequeña
+      canvas.width = out.width;
+      canvas.height = out.height;
+      ctx.putImageData(out, 0, 0);
+      return recognizeRaw(canvas);
     };
-    // Automática: con limpieza; si la confianza sale baja, también sin limpieza, y se queda la mejor
-    let best = await read(s.preprocess === 'auto' ? 'full' : s.preprocess);
+    // Automática: limpieza "libro"; si la confianza sale baja, otra lectura en grises y se juntan línea a línea
+    let raw = await read(s.preprocess === 'auto' ? 'book' : s.preprocess);
+    let best = parseRead(raw);
     if (s.preprocess === 'auto' && best.confidence < AUTO_RETRY) {
-      const plain = await read('none');
-      if (plain.confidence > best.confidence) best = plain;
+      raw = mergeReads([raw, await read('gray')]);
+      best = parseRead(raw);
+    }
+    const ocr = { langs: s.langs, psm: s.psm, preprocess: s.preprocess };
+    if (best.confidence < KEEP_AS_IMAGE && best.words > 0) {
+      const blob = await pageJpeg(canvas, original);
+      if (blob) {
+        const id = 'p' + p + '-scan';
+        return {
+          bookId, page: p, source: 'ocr', confidence: best.confidence, asImage: true, ocr,
+          paras: [{ kind: 'img', text: '', dir: s.langs[0] === 'ara' ? 'rtl' : 'ltr', y: 0, imgId: id }],
+          images: [{ id, blob, mime: 'image/jpeg' }],
+        };
+      }
     }
     const { paras, confidence } = best;
-    return { bookId, page: p, source: 'ocr', confidence, paras, images: [], ocr: { langs: s.langs, psm: s.psm, preprocess: s.preprocess } };
+    return { bookId, page: p, source: 'ocr', confidence, paras, images: [], ocr };
   } finally {
     freeCanvas(canvas);
     page.cleanup();
@@ -254,9 +290,11 @@ export async function reprocess(a: Analysis, p: number, s: OcrSettings): Promise
 /** Guarda el texto corregido a mano: un párrafo por cada bloque separado por una línea en blanco. */
 export async function saveEdited(page: PageResult, text: string): Promise<PageResult> {
   const blocks = text.split(/\n\s*\n/u).map((t) => t.replace(/\s*\n\s*/gu, ' ').trim()).filter(Boolean);
-  const imgs = page.paras.filter((p) => p.kind === 'img');
+  // Si la página iba como imagen y ahora tiene texto escrito a mano, el texto la sustituye
+  const keepScan = !(page.asImage && blocks.length);
+  const imgs = page.paras.filter((p) => p.kind === 'img' && keepScan);
   const paras: Para[] = blocks.map((t, i) => ({ kind: 'p', text: t, dir: dirOf(t), y: (i + 0.5) / (blocks.length + 1) }));
-  const r: PageResult = { ...page, paras: [...paras, ...imgs], edited: true, confidence: 100 };
+  const r: PageResult = { ...page, paras: [...paras, ...imgs], images: keepScan ? page.images : [], asImage: page.asImage && !blocks.length, edited: true, confidence: 100 };
   await db.putPage(r);
   return r;
 }
