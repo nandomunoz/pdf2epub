@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" fill="#0f2f6b"/>
+  <rect x="104" y="80" width="208" height="272" rx="8" fill="#ffffff"/>
+  <path d="M136 136h144M136 172h144M136 208h112" stroke="#9fb4d9" stroke-width="16" stroke-linecap="round"/>
+  <text x="208" y="310" font-family="system-ui, sans-serif" font-size="58" font-weight="700" text-anchor="middle" fill="#0f2f6b">PDF</text>
+  <path d="M320 286h64v-38l72 64-72 64v-38h-64z" fill="#7fb2ff"/>
+  <rect x="200" y="372" width="200" height="72" rx="8" fill="#7fb2ff"/>
+  <text x="300" y="422" font-family="system-ui, sans-serif" font-size="40" font-weight="700" text-anchor="middle" fill="#0f2f6b">EPUB</text>
+</svg>

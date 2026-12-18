@@ -1,0 +1,128 @@
+/* Solo lo que LUZ no trae. Colores, espacios y letra salen siempre de sus tokens. */
+/* Cabecera oscura de oslo: usa los tokens de la barra lateral, como su muestra */
+.app-header {
+  background: var(--luz-sidebar-bg);
+  color: var(--luz-sidebar-text);
+  border-block-end: 1px solid var(--luz-sidebar-border);
+}
+
+.app-header > .o-container {
+  padding-block: var(--luz-space-xs, 0.25rem);
+}
+
+.app-header .o-row {
+  gap: var(--luz-space-sm, 0.5rem);
+  align-items: center;
+  min-block-size: 3.5rem;
+}
+
+.app-header__name {
+  margin: 0;
+  color: var(--luz-sidebar-text-hover);
+  font-weight: 600;
+}
+
+.app-main {
+  padding-block: var(--luz-space-xl, 2rem) var(--luz-space-2xl, 3rem);
+  max-inline-size: 72rem;
+}
+
+.app-hero h1 {
+  margin-block-end: var(--luz-space-sm, 0.5rem);
+}
+
+.drop {
+  display: grid;
+  place-items: center;
+  gap: var(--luz-space-md, 1rem);
+  padding: var(--luz-space-xl, 2rem) var(--luz-space-md, 1rem);
+  border: 2px dashed var(--luz-input-border);
+  border-radius: var(--luz-radius-md, 4px);
+  background: var(--luz-surface);
+  text-align: center;
+}
+
+.drop[data-over='true'] {
+  border-color: var(--luz-brand-primary);
+  background: var(--luz-brand-subtle);
+}
+
+.facts {
+  display: grid;
+  gap: var(--luz-space-md, 1rem);
+  grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+  padding: 0;
+  list-style: none;
+}
+
+.facts li {
+  padding: var(--luz-space-md, 1rem);
+  border-radius: var(--luz-radius-md, 4px);
+  background: var(--luz-surface);
+  box-shadow: var(--luz-shadow-sm);
+}
+
+.facts strong {
+  display: block;
+}
+
+.langs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--luz-space-sm, 0.5rem) var(--luz-space-lg, 1.5rem);
+}
+
+.langs label {
+  margin: 0;
+  display: inline-flex;
+  gap: var(--luz-space-xs, 0.25rem);
+  align-items: center;
+  min-block-size: 44px;
+}
+
+.cover-thumb {
+  max-inline-size: 8rem;
+  border: 1px solid var(--luz-divider);
+}
+
+.page-preview {
+  inline-size: 100%;
+  max-block-size: 60vh;
+  object-fit: contain;
+  background: var(--luz-surface-muted);
+  border: 1px solid var(--luz-divider);
+}
+
+.page-text {
+  inline-size: 100%;
+  min-block-size: 16rem;
+  font-family: var(--luz-font-body);
+}
+
+.page-dialog {
+  inline-size: min(64rem, 96vw);
+}
+
+.page-dialog__grid {
+  display: grid;
+  gap: var(--luz-space-md, 1rem);
+  grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr));
+}
+
+.stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--luz-space-sm, 0.5rem);
+}
+
+.app-footer {
+  display: grid;
+  gap: var(--luz-space-md, 1rem);
+  padding-block: var(--luz-space-xl, 2rem);
+  border-block-start: 1px solid var(--luz-divider);
+}
+
+.big-progress {
+  inline-size: 100%;
+  block-size: 1rem;
+}

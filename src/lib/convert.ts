@@ -1,0 +1,283 @@
+import type { BookMeta, ConvertSettings, Lang, OcrSettings, Para, PageImage, PageResult } from './types';
+import { cropToBlob, extractItems, freeCanvas, imageBoxes, ocrScale, openPdf, readInfo, readOutline, renderPage, type PDFDocumentProxy } from './pdf';
+import { buildLines, columnGroups, linesToParas, splitRegions, toPara, type Box } from './layout';
+import { detectLangs, dirOf, textQuality } from './text';
+import { preprocess } from './preprocess';
+import { ensurePool, recognize, terminatePool, type LoadListener } from './ocr';
+import * as db from './db';
+import { assemble } from './assemble';
+import { buildEpub, type EpubImage } from './epub';
+
+export interface Analysis {
+  file: File;
+  pdf: PDFDocumentProxy;
+  book: BookMeta;
+  /** Páginas ya hechas de una conversión anterior */
+  done: number;
+  /** Muestra: páginas con texto aprovechable frente a las que necesitan OCR */
+  sample: { text: number; ocr: number };
+  detected: Lang[];
+}
+
+/** Huella del archivo: tamaño + primer y último MB. Sirve para reanudar. */
+async function fingerprint(file: File): Promise<string> {
+  const MB = 1 << 20;
+  const head = await file.slice(0, MB).arrayBuffer();
+  const tail = await file.slice(Math.max(0, file.size - MB)).arrayBuffer();
+  const buf = new Uint8Array(head.byteLength + tail.byteLength + 16);
+  buf.set(new Uint8Array(head), 0);
+  buf.set(new Uint8Array(tail), head.byteLength);
+  new DataView(buf.buffer).setFloat64(head.byteLength + tail.byteLength, file.size);
+  const hash = await crypto.subtle.digest('SHA-256', buf);
+  return [...new Uint8Array(hash)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+export function defaultWorkers(): number {
+  const cores = navigator.hardwareConcurrency || 2;
+  const mem = (navigator as any).deviceMemory ?? 8;
+  const byMem = mem <= 2 ? 1 : mem <= 4 ? 2 : 4;
+  return Math.max(1, Math.min(byMem, Math.floor(cores / 2) || 1));
+}
+
+function samplePages(n: number, k = 8): number[] {
+  if (n <= k) return Array.from({ length: n }, (_, i) => i + 1);
+  const out = new Set<number>();
+  for (let i = 0; i < k; i++) out.add(1 + Math.round(((n - 1) * (i + 0.5)) / k));
+  return [...out];
+}
+
+/** Abre el PDF, mira unas páginas y propone título, autor e idiomas. */
+export async function analyze(file: File, onStatus: (s: string) => void): Promise<Analysis> {
+  onStatus('Abriendo el PDF…');
+  const id = await fingerprint(file);
+  const pdf = await openPdf(await file.arrayBuffer());
+  const [info, outline, saved, done] = await Promise.all([readInfo(pdf), readOutline(pdf), db.getBook(id), db.donePages(id)]);
+  onStatus('Mirando qué tipo de páginas tiene…');
+  let textPages = 0;
+  let ocrPages = 0;
+  let sampleText = '';
+  const pages = samplePages(pdf.numPages);
+  for (const p of pages) {
+    const page = await pdf.getPage(p);
+    const { items } = await extractItems(page);
+    const raw = items.map((i) => i.str).join(' ');
+    if (textQuality(raw).ok) {
+      textPages++;
+      sampleText += ' ' + raw;
+    } else ocrPages++;
+    page.cleanup();
+  }
+  let detected = detectLangs(sampleText);
+  if (!detected.length) {
+    onStatus('Reconociendo una página de muestra para saber el idioma…');
+    detected = await detectByOcr(pdf, pages[Math.floor(pages.length / 2)]).catch(() => []);
+  }
+  if (!detected.length) detected = ['spa'];
+  const fileTitle = file.name.replace(/\.pdf$/iu, '').replace(/[_]+/gu, ' ');
+  const settings: ConvertSettings = saved?.settings ?? {
+    title: info.title || fileTitle,
+    author: info.author,
+    langs: detected,
+    psm: '3',
+    preprocess: 'full',
+    forceOcr: false,
+    workers: defaultWorkers(),
+  };
+  const book: BookMeta = { id, fileName: file.name, numPages: pdf.numPages, outline, settings, updatedAt: Date.now() };
+  return { file, pdf, book, done: done.size, sample: { text: textPages, ocr: ocrPages }, detected };
+}
+
+async function detectByOcr(pdf: PDFDocumentProxy, p: number): Promise<Lang[]> {
+  await ensurePool(['ara', 'eng', 'spa'], '3', 1);
+  const page = await pdf.getPage(p);
+  const canvas = await renderPage(page, Math.min(2.5, ocrScale(page)));
+  try {
+    const { paras } = await recognize(canvas);
+    return detectLangs(paras.map((x) => x.text).join(' '));
+  } finally {
+    freeCanvas(canvas);
+    page.cleanup();
+    await terminatePool();
+  }
+}
+
+export interface Progress {
+  done: number;
+  total: number;
+  phase: 'text' | 'ocr-load' | 'ocr';
+  ocrDone: number;
+  ocrTotal: number;
+  message?: string;
+}
+
+/** Intenta sacar la página del texto del PDF. Devuelve null y el motivo si hay que hacer OCR. */
+async function textPage(pdf: PDFDocumentProxy, bookId: string, p: number, force: boolean): Promise<PageResult | { reason: string }> {
+  const page = await pdf.getPage(p);
+  try {
+    const { items, W, H } = await extractItems(page);
+    const raw = items.map((i) => i.str).join(' ');
+    const q = textQuality(raw);
+    if (force) return { reason: 'se pidió OCR en todas las páginas' };
+    if (!q.ok) return { reason: q.reason ?? 'texto no válido' };
+    const rtl = dirOf(raw) === 'rtl';
+    type Entry = { y0: number; para: Para } & Box;
+    const groups = columnGroups(items, W, rtl);
+    const regions: Box[] = [];
+    const entries: Entry[][] = groups.map((g) => {
+      const { text, regions: r } = splitRegions(buildLines(g));
+      regions.push(...r);
+      return linesToParas(text).map((d) => ({ ...d, para: toPara(d, H) }));
+    });
+    // Imágenes incrustadas + tablas y fórmulas, recortadas de la página renderizada
+    const pics = (await imageBoxes(page).catch(() => [])).map((b) => ({ b, mime: 'image/jpeg' as const }));
+    const crops = [...pics, ...regions.map((b) => ({ b, mime: 'image/png' as const }))];
+    const images: PageImage[] = [];
+    if (crops.length) {
+      const scale = 2;
+      const canvas = await renderPage(page, scale);
+      let n = 0;
+      for (const c of crops) {
+        const blob = await cropToBlob(canvas, c.b, scale, c.mime);
+        if (!blob) continue;
+        const id = 'p' + p + '-' + ++n;
+        images.push({ id, blob, mime: c.mime });
+        const entry: Entry = { ...c.b, para: { kind: 'img', text: '', dir: rtl ? 'rtl' : 'ltr', y: c.b.y0 / H, imgId: id } };
+        // Va a la columna que la contiene, o a la última
+        const cx = (c.b.x0 + c.b.x1) / 2;
+        const target = entries.find((g) => g.length && cx >= Math.min(...g.map((e) => e.x0)) && cx <= Math.max(...g.map((e) => e.x1))) ?? entries[entries.length - 1];
+        if (target) target.push(entry);
+        else entries.push([entry]);
+      }
+      freeCanvas(canvas);
+    }
+    const paras = entries.flatMap((g) => g.sort((a, b) => a.y0 - b.y0).map((e) => e.para));
+    return { bookId, page: p, source: 'text', confidence: 100, paras, images };
+  } finally {
+    page.cleanup();
+  }
+}
+
+/** Renderiza, prepara y reconoce una página. */
+export async function ocrPage(pdf: PDFDocumentProxy, bookId: string, p: number, s: OcrSettings): Promise<PageResult> {
+  const page = await pdf.getPage(p);
+  const canvas = await renderPage(page, ocrScale(page));
+  try {
+    if (s.preprocess !== 'none') {
+      const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
+      const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      const out = await preprocess(img, s.preprocess);
+      if (out.width === canvas.width && out.height === canvas.height) ctx.putImageData(out, 0, 0);
+    }
+    const { paras, confidence } = await recognize(canvas);
+    return { bookId, page: p, source: 'ocr', confidence, paras, images: [], ocr: { langs: s.langs, psm: s.psm, preprocess: s.preprocess } };
+  } finally {
+    freeCanvas(canvas);
+    page.cleanup();
+  }
+}
+
+async function pool<T>(items: T[], n: number, fn: (t: T) => Promise<void>, signal: AbortSignal) {
+  let i = 0;
+  const run = async () => {
+    while (i < items.length && !signal.aborted) {
+      const t = items[i++];
+      await fn(t);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.max(1, n) }, run));
+}
+
+/** Convierte todas las páginas que falten, guardando cada una al terminarla. */
+export async function convert(a: Analysis, onProgress: (p: Progress) => void, signal: AbortSignal, onLoad?: LoadListener) {
+  const { pdf, book } = a;
+  const s = book.settings;
+  await db.putBook(book);
+  (navigator.storage as any)?.persist?.().catch(() => undefined);
+  const done = await db.donePages(book.id);
+  const total = book.numPages;
+  const pending: { p: number; reason: string }[] = [];
+  let count = done.size;
+  const report = (phase: Progress['phase'], ocrDone = 0) => onProgress({ done: count, total, phase, ocrDone, ocrTotal: pending.length });
+  report('text');
+  for (let p = 1; p <= total && !signal.aborted; p++) {
+    if (done.has(p)) continue;
+    const r = await textPage(pdf, book.id, p, s.forceOcr);
+    if ('reason' in r && !('page' in r)) pending.push({ p, reason: r.reason });
+    else {
+      await db.putPage(r as PageResult);
+      count++;
+      report('text');
+    }
+  }
+  if (signal.aborted || !pending.length) return;
+  report('ocr-load');
+  await ensurePool(s.langs, s.psm, Math.min(s.workers, pending.length), onLoad);
+  let ocrDone = 0;
+  report('ocr', 0);
+  await pool(pending, Math.min(s.workers, pending.length), async ({ p, reason }) => {
+    const r = await ocrPage(pdf, book.id, p, s);
+    r.reason = reason;
+    await db.putPage(r);
+    count++;
+    ocrDone++;
+    report('ocr', ocrDone);
+  }, signal);
+}
+
+/** Vuelve a hacer el OCR de una página con otros ajustes. */
+export async function reprocess(a: Analysis, p: number, s: OcrSettings): Promise<PageResult> {
+  await ensurePool(s.langs, s.psm, 1);
+  const old = await db.getPage(a.book.id, p);
+  const r = await ocrPage(a.pdf, a.book.id, p, s);
+  r.reason = old?.reason;
+  await db.putPage(r);
+  return r;
+}
+
+/** Guarda el texto corregido a mano: un párrafo por cada bloque separado por una línea en blanco. */
+export async function saveEdited(page: PageResult, text: string): Promise<PageResult> {
+  const blocks = text.split(/\n\s*\n/u).map((t) => t.replace(/\s*\n\s*/gu, ' ').trim()).filter(Boolean);
+  const imgs = page.paras.filter((p) => p.kind === 'img');
+  const paras: Para[] = blocks.map((t, i) => ({ kind: 'p', text: t, dir: dirOf(t), y: (i + 0.5) / (blocks.length + 1) }));
+  const r: PageResult = { ...page, paras: [...paras, ...imgs], edited: true, confidence: 100 };
+  await db.putPage(r);
+  return r;
+}
+
+export const pageText = (r: PageResult) => r.paras.filter((p) => p.kind !== 'img').map((p) => p.text).join('\n\n');
+
+export async function previewImage(a: Analysis, p: number): Promise<string> {
+  const page = await a.pdf.getPage(p);
+  const canvas = await renderPage(page, 1.5);
+  const url = await new Promise<string>((res) => canvas.toBlob((b) => res(URL.createObjectURL(b!)), 'image/jpeg', 0.8));
+  freeCanvas(canvas);
+  page.cleanup();
+  return url;
+}
+
+async function coverFromFirstPage(a: Analysis): Promise<EpubImage | undefined> {
+  const page = await a.pdf.getPage(1);
+  const vp = page.getViewport({ scale: 1 });
+  const canvas = await renderPage(page, Math.min(3, 1400 / vp.height));
+  const blob = await new Promise<Blob | null>((res) => canvas.toBlob(res, 'image/jpeg', 0.85));
+  freeCanvas(canvas);
+  page.cleanup();
+  return blob ? { data: blob, mime: 'image/jpeg' } : undefined;
+}
+
+export type CoverChoice = { kind: 'first' } | { kind: 'none' } | { kind: 'file'; file: File };
+
+/** Monta el EPUB con lo guardado. */
+export async function makeEpub(a: Analysis, cover: CoverChoice): Promise<Blob> {
+  const pages = await db.getPages(a.book.id);
+  const chapters = assemble(pages, a.book.outline, a.book.numPages);
+  const images = new Map<string, EpubImage>();
+  for (const pg of pages) for (const im of pg.images) images.set(im.id, { data: im.blob, mime: im.mime });
+  const coverImg =
+    cover.kind === 'first' ? await coverFromFirstPage(a) : cover.kind === 'file' ? { data: cover.file, mime: cover.file.type || 'image/jpeg' } : undefined;
+  const s = a.book.settings;
+  const bytes = await buildEpub({ id: a.book.id, title: s.title, author: s.author, langs: s.langs, chapters, images, cover: coverImg });
+  return new Blob([bytes as BlobPart], { type: 'application/epub+zip' });
+}
+
+export { terminatePool };

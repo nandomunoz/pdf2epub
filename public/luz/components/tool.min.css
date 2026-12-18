@@ -1,0 +1,1 @@
+@layer luz.tokens,luz.themes,luz.settings,luz.generic,luz.elements,luz.objects,luz.components,luz.utilities,luz.catalog,luz.print;@layer luz.catalog{.luz-tool{display:flex;flex-wrap:wrap;align-items:flex-start;gap:var(--luz-space-lg) var(--luz-space-xl)}.luz-tool__settings{flex:1 1 18rem;min-inline-size:0}.luz-tool__result{flex:999 1 50%;min-inline-size:0}}
