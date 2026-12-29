@@ -223,6 +223,8 @@ const es = {
   'footer.author': 'Web del autor',
   'footer.designed': 'Diseñado con LUZ',
   'footer.license': 'Licencia MIT',
+  'footer.privacy': 'Privacidad',
+  'footer.privacyUrl': 'https://nandomunoz.com/privacidad/',
 };
 
 export type Key = keyof typeof es;
@@ -409,6 +411,8 @@ const en: Record<Key, string> = {
   'footer.author': 'Author’s website',
   'footer.designed': 'Designed with LUZ',
   'footer.license': 'MIT licence',
+  'footer.privacy': 'Privacy',
+  'footer.privacyUrl': 'https://nandomunoz.com/en/privacy/',
 };
 
 const ar: Record<Key, string> = {
@@ -593,6 +597,8 @@ const ar: Record<Key, string> = {
   'footer.author': 'موقع المؤلف',
   'footer.designed': 'صُمّم باستخدام LUZ',
   'footer.license': 'رخصة MIT',
+  'footer.privacy': 'الخصوصية',
+  'footer.privacyUrl': 'https://nandomunoz.com/ar/privacy/',
 };
 
 const DICTS: Record<UiLang, Record<Key, string>> = { es, en, ar };
