@@ -213,7 +213,7 @@ function Footer() {
         </nav>
       </div>
       <p className="footer__bottom">
-        © {new Date().getFullYear()} <bdi><a title={t('footer.author')} href="https://nandomunoz.com/">Nando Muñoz</a></bdi> · <bdi><a href="https://luzds.com/">{t('footer.designed')}</a></bdi> · <bdi><a title={t('footer.license')} href={REPO + '/blob/main/LICENSE'}>MIT</a></bdi>
+        © {new Date().getFullYear()} <bdi><a title={t('footer.author')} href="https://nandomunoz.com/">Nando Muñoz</a></bdi> · <bdi><a href="https://luzds.com/">{t('footer.designed')}</a></bdi> · <bdi><a title={t('footer.license')} href={REPO + '/blob/main/LICENSE'}>MIT</a></bdi> · <bdi><a href={t('footer.privacyUrl')}>{t('footer.privacy')}</a></bdi>
       </p>
     </footer>
   );
