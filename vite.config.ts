@@ -1,4 +1,5 @@
 import { defineConfig } from 'vitest/config';
+import type { Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import { VitePWA } from 'vite-plugin-pwa';
 import { viteStaticCopy } from 'vite-plugin-static-copy';
@@ -6,10 +7,34 @@ import { viteStaticCopy } from 'vite-plugin-static-copy';
 // En GitHub Pages la web vive en /pdf2epub/
 const base = process.env.BASE_PATH ?? '/pdf2epub/';
 
+// Política de seguridad de la web publicada: solo se ejecuta código propio, así ningún script ajeno puede leer los PDF.
+// jsdelivr: los datos de idioma del OCR (tesseract.js), que se descargan la primera vez.
+const CSP = [
+  "default-src 'self'",
+  "script-src 'self' 'wasm-unsafe-eval'",
+  "style-src 'self'",
+  "img-src 'self' blob: data:",
+  "font-src 'self' data:",
+  "connect-src 'self' blob: https://cdn.jsdelivr.net",
+  "worker-src 'self'",
+  "manifest-src 'self'",
+  "object-src 'none'",
+  "base-uri 'none'",
+  "form-action 'none'",
+].join('; ');
+
+// Solo al compilar: el servidor de desarrollo de Vite necesita scripts en línea
+const csp = (): Plugin => ({
+  name: 'csp',
+  apply: 'build',
+  transformIndexHtml: () => [{ tag: 'meta', attrs: { 'http-equiv': 'Content-Security-Policy', content: CSP }, injectTo: 'head-prepend' }],
+});
+
 export default defineConfig({
   base,
   plugins: [
     react(),
+    csp(),
     // Ficheros pesados que se sirven tal cual y se guardan en caché la primera vez que se usan
     viteStaticCopy({
       targets: [
