@@ -1,0 +1,16 @@
+# Las acciones van fijadas a un commit: Dependabot propone el commit nuevo cuando sale otra versión
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    # Espera una semana antes de proponer una versión: las comprometidas suelen retirarse en pocos días
+    cooldown:
+      default-days: 7
+    # Un solo PR con todas
+    groups:
+      acciones:
+        patterns:
+          - "*"
